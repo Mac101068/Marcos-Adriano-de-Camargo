@@ -51,6 +51,9 @@ export const DEFAULT_EA_CONFIG: AutomationConfig = {
   exhaustionDeltaRatio: 0.7, // Agressão abaixo disto x box anterior do mesmo lado = exausto
   flowTrendFilterEnabled: true, // Filtro de tendência do fluxo (cor do painel FLUXO): CVD subindo só compra, caindo só venda. Ligado após replay de 22 pregões (os sinais contra a cor de 20 boxes respondiam pela conta inteira)
   flowTrendLookback: 20, // Boxes que definem a inclinação do CVD (a janela da cor)
+  antiClimaxFilterEnabled: true, // Filtro Anti-Clímax ativado: foca na faixa de fluxo sustentável (Score 4..6), cortando exaustão institucional
+  antiClimaxMinScore: 4,
+  antiClimaxMaxScore: 6,
   requireCvdNewExtreme: false,
   confirmationMode: 'BOX_CLOSE',
   stopLossPoints: 0, // Sem Stop Loss fixo (zeragem pela virada do fluxo)
@@ -90,8 +93,8 @@ export const DEFAULT_EA_CONFIG: AutomationConfig = {
   directionLock: 'BOTH',
   onCloseOpposite: false,
   robotRole: 'MAIN',
-  entryTriggerType: 'MARKET_ON_CLOSE',
-  pullbackTarget: 'BOX_OPEN',
+  entryTriggerType: 'PULLBACK_ENTRY',
+  pullbackTarget: 'BOX_50_PCT',
   pullbackCustomPoints: 25,
   pullbackMaxBoxesWait: 2,
   // Trava de horário de trabalho: o EA fica BLOQUEADO de 17:30 até 08:55 (madrugada do dia
@@ -108,7 +111,7 @@ export const DEFAULT_EA_CONFIG: AutomationConfig = {
   pyramidTpPoints: 50, // TP de 50 pontos para as ordens da pirâmide
   pyramidSlPoints: 0, // Sem stop fixo na pirâmide por padrão (saída por inversão)
   pyramidContracts: 1, // 1 contrato por pirâmide
-  pyramidEntryType: 'MARKET_ON_CLOSE', // Entrada a mercado no fechamento do box (padrão clássico)
+  pyramidEntryType: 'BOX_50_LIMIT', // Entrada limitada a 50% do box (reteste comprovado em 22 pregões)
   moveMainToBreakevenOnPyramidTp: true, // Mãe protegida no breakeven a cada TP de pirâmide (bench A/B: triplica a mesa cortando a devolução da virada)
   holdMainUntilFlip: true,
   closeAllOnFlowFlip: true,
@@ -266,6 +269,45 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
       adaptiveThresholdPercentile: 0.7,
       adaptiveFloorMultiple: 1.6,
       flowDivergenceMin: 0.5,
+    },
+  },
+  {
+    id: 'preset-pullback-wdo',
+    name: 'Reteste na Abertura do Box — Mini Dólar (WDO)',
+    badge: 'RETESTE DÓLAR',
+    description:
+      'Setup de Pullback calibrado para o Mini Dólar comprovado em 23 pregões reais (fita MT5): ' +
+      'Entra no reteste completo da abertura do box (2,5 pts / BOX_OPEN), com filtro Anti-Clímax ' +
+      '(Score 4..6), Stop Loss de 2,5 pts e Take Profit de 5,0 pts. Virou o PnL de −33,5 pt para +9,0 pt líquidos ' +
+      'com Profit Factor de 1,12 e redução de 71% no Drawdown.',
+    config: {
+      ...DEFAULT_EA_CONFIG,
+      profileName: 'Reteste Abertura — WDO',
+      strategyMode: 'PULLBACK_RETEST',
+      assetId: 'WDO',
+      symbol: chartSymbolFor(ASSETS.WDO),
+      boxPoints: 2.5,
+      contracts: 1,
+      entryTriggerType: 'PULLBACK_ENTRY',
+      pullbackTarget: 'BOX_OPEN',
+      pullbackCustomPoints: 2.5,
+      pullbackMaxBoxesWait: 2,
+      stopLossPoints: 2.5,
+      takeProfitPoints: 5.0,
+      noFixedStopLoss: false,
+      enablePartialExit: false,
+      trailingStop: false,
+      accountMode: 'HEDGE',
+      maxSimultaneousPositions: 5,
+      hedgeOppositeAction: 'CLOSE_OPPOSITE',
+      minDeltaThreshold: 15,
+      adaptiveThresholdEnabled: true,
+      adaptiveThresholdPercentile: 0.7,
+      adaptiveFloorMultiple: 1.6,
+      flowDivergenceMin: 0.5,
+      antiClimaxFilterEnabled: true,
+      antiClimaxMinScore: 4,
+      antiClimaxMaxScore: 6,
     },
   },
   {

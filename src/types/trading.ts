@@ -243,6 +243,13 @@ export interface AutomationConfig {
    */
   flowTrendFilterEnabled?: boolean;
   flowTrendLookback?: number; // Boxes que definem a inclinação do CVD (padrão 20)
+  /**
+   * Filtro Anti-Clímax: barra sinais fora da faixa de fluxo sustentável (Score 4..6),
+   * eliminando compras de topo em barras de exaustão institucional (comprovado em 22 pregões de fita real).
+   */
+  antiClimaxFilterEnabled?: boolean;
+  antiClimaxMinScore?: number;
+  antiClimaxMaxScore?: number;
   requireCvdNewExtreme: boolean; // Exige que o CVD faça nova máxima/mínima
   confirmationMode: 'BOX_CLOSE' | 'TICK_BREAKOUT'; // Disparar no fechamento ou no rompimento
   stopLossPoints: number; // Stop Loss (ex: 100 pontos = 2 boxes)

@@ -358,6 +358,13 @@ function evaluateBoxConvergenceCore(
         }
       }
       const { totalScore, breakdown } = computeFlowConvictionScore(box, previousBoxes, config, 'UP', meter);
+      if (config.antiClimaxFilterEnabled === true) {
+        const minSc = config.antiClimaxMinScore ?? 4;
+        const maxSc = config.antiClimaxMaxScore ?? 6;
+        if (totalScore > maxSc || totalScore < minSc) {
+          return { isConvergence: false, flowScore: totalScore, flowScoreBreakdown: breakdown };
+        }
+      }
       return {
         isConvergence: true,
         type: 'BUY_CONVERGENCE',
@@ -384,6 +391,13 @@ function evaluateBoxConvergenceCore(
         }
       }
       const { totalScore, breakdown } = computeFlowConvictionScore(box, previousBoxes, config, 'DOWN', meter);
+      if (config.antiClimaxFilterEnabled === true) {
+        const minSc = config.antiClimaxMinScore ?? 4;
+        const maxSc = config.antiClimaxMaxScore ?? 6;
+        if (totalScore > maxSc || totalScore < minSc) {
+          return { isConvergence: false, flowScore: totalScore, flowScoreBreakdown: breakdown };
+        }
+      }
       return {
         isConvergence: true,
         type: 'SELL_CONVERGENCE',
