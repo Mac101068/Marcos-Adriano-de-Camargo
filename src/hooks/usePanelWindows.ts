@@ -17,6 +17,7 @@ export type PanelTab =
   | 'stats'
   | 'audit'
   | 'eas'
+  | 'replayHistory'
   | 'python'
   | 'docs'
   | 'settings'

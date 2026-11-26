@@ -33,7 +33,7 @@ import { SubscriptionStatusBadge } from './SubscriptionStatusBadge';
 import { AlertChip } from './AlertChip';
 import { ALLOW_UNCONFIRMED_PREVIEW, ASSETS, assetSymbols, chartSymbolFor, SYMBOL_ROLE_LABEL, type AssetId, type AssetSpec } from '../assets/assetRegistry';
 
-type TabId = 'chart' | 'tape' | 'equity' | 'simulador' | 'comparativo' | 'avaliacao' | 'stats' | 'audit' | 'eas' | 'python' | 'docs' | 'settings' | 'studio' | 'admin';
+type TabId = 'chart' | 'tape' | 'equity' | 'simulador' | 'comparativo' | 'avaliacao' | 'stats' | 'audit' | 'eas' | 'replayHistory' | 'python' | 'docs' | 'settings' | 'studio' | 'admin';
 
 interface HeaderProps {
   activeTab: TabId;
@@ -461,6 +461,7 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   const systemItems: MenuItem[] = [
+    { tab: 'replayHistory', label: 'Histórico de Replays', icon: CalendarClock, title: 'Histórico contínuo e persistente de cada sessão de replay executada' },
     { tab: 'python', label: 'Código Python MT5', icon: FileCode },
     { tab: 'docs', label: 'Guia MT5', icon: BookOpen },
     { tab: 'settings', label: 'Parâmetros', icon: Sliders, title: 'O ÚNICO editor de estratégia: ajusta os números da estratégia ATIVA e grava direto na biblioteca (banco único, espelha a boleta)' },

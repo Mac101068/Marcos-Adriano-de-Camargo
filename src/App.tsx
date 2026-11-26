@@ -145,6 +145,8 @@ import { seriesCollectorService } from './services/seriesCollectorService';
 import { shadowRobotService } from './services/shadowRobotService';
 
 import { roundAuditService, buildRound } from './services/roundAuditService';
+import { ReplayHistoryService } from './services/replayHistoryService';
+import { ReplayHistoryView } from './components/ReplayHistoryView';
 
 import type { SeriesKey } from './utils/paperStrategyBot';
 
@@ -223,7 +225,7 @@ import { StrategyLibraryService, mergeConfig, splitStrategyPatch } from './servi
 
 import { SavedStrategy } from './types/strategy';
 
-import { ArrowUpRight, ArrowDownRight, Wifi, AlertTriangle, ShieldAlert, TrendingUp, Activity, Layers, Sliders, ShieldCheck, Terminal, LineChart, Cpu, BarChart3, AppWindow, MoreHorizontal, FileText, Box, Play, Pause, Zap, Square, Clock, Sparkles, RefreshCw, ChevronDown } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, Wifi, AlertTriangle, ShieldAlert, TrendingUp, Activity, Layers, Sliders, ShieldCheck, Terminal, LineChart, Cpu, BarChart3, AppWindow, MoreHorizontal, FileText, Box, Play, Pause, Zap, Square, Clock, Sparkles, RefreshCw, ChevronDown, History as HistoryIcon } from 'lucide-react';
 
 
 
@@ -7333,6 +7335,35 @@ export default function App() {
 
       roundAuditService.record(round);
 
+      // Gravação contínua no histórico permanente de Replays
+      const closedOrdersForReplay = orders.filter((o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT');
+      if (closedOrdersForReplay.length > 0 || meta.operated) {
+        const metrics = ReplayHistoryService.computeMetrics(orders, asset.id);
+        ReplayHistoryService.saveSession({
+          assetId: asset.id,
+          symbol: asset.primarySymbol,
+          strategyName: activeStrategyName || config.profileName || 'Estratégia Renko 10R',
+          strategyMode: config.strategyMode,
+          entryTriggerType: config.entryTriggerType || 'MARKET_ON_CLOSE',
+          pullbackTarget: config.pullbackTarget,
+          pullbackCustomPoints: config.pullbackCustomPoints,
+          antiClimaxFilterEnabled: config.antiClimaxFilterEnabled,
+          boxPoints: config.boxPoints,
+          totalTicks: meta.tickCount || 0,
+          totalTrades: metrics.totalTrades,
+          wins: metrics.wins,
+          losses: metrics.losses,
+          flips: metrics.flips,
+          winRate: metrics.winRate,
+          profitFactor: metrics.profitFactor,
+          totalPoints: metrics.totalPoints,
+          totalFinancial: metrics.totalFinancial,
+          maxDrawdownPoints: metrics.maxDrawdownPoints,
+          maxDrawdownFinancial: metrics.maxDrawdownFinancial,
+          orders: [...orders],
+        });
+      }
+
     } catch {
 
       // Ledger é anexo de auditoria: uma falha aqui jamais pode quebrar o fim do replay na tela.
@@ -10900,6 +10931,12 @@ ${
 
             )}
 
+            {activeTab === 'replayHistory' && (
+              <div className="h-full w-full">
+                <ReplayHistoryView currentAssetId={asset.id} />
+              </div>
+            )}
+
             {activeTab === 'eas' && (
               <div className="h-full w-full flex flex-col">
                 {/* Faixa de escopo: deixa dito que aqui moram os EAs direcionais e que o robô
@@ -11364,6 +11401,17 @@ ${
 
                 <span>Auditoria</span>
 
+              </button>
+
+              <button
+                onClick={() => { setActiveTab('replayHistory'); setMoreNavOpen(false); }}
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                  activeTab === 'replayHistory' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
+                }`}
+                title="Histórico de Sessões de Replay Gravadas"
+              >
+                <HistoryIcon className="w-5 h-5 mb-1 text-emerald-400" />
+                <span>Hist. Replays</span>
               </button>
 
               <button
