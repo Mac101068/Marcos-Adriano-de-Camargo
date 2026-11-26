@@ -53,7 +53,7 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
     try {
       const saved = localStorage.getItem(SELECTED_STRATEGY_STORAGE_KEY);
       if (saved && STRATEGY_EA_CATALOG.some((s) => s.id === saved)) return saved;
-    } catch {}
+    } catch { }
     return 'HEDGE_DIRECIONAL';
   });
 
@@ -62,7 +62,7 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
     setFilterMagic('ALL');
     try {
       localStorage.setItem(SELECTED_STRATEGY_STORAGE_KEY, fam);
-    } catch {}
+    } catch { }
   };
 
   const activeSpec = useMemo(
@@ -81,6 +81,17 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
 
   const buyExecutionMode = buySnap.executionMode || 'PAPER';
   const sellExecutionMode = sellSnap.executionMode || 'PAPER';
+
+  const isWdo = Boolean(
+    asset?.id?.toUpperCase().includes('WDO') ||
+    asset?.id?.toUpperCase().includes('DOL') ||
+    asset?.prefixes?.some((p) => p.toUpperCase().includes('WDO') || p.toUpperCase().includes('DOL')) ||
+    asset?.primarySymbol?.toUpperCase().includes('WDO') ||
+    asset?.primarySymbol?.toUpperCase().includes('DOL') ||
+    (asset?.decimals && asset.decimals > 0)
+  );
+  const minPointParam = isWdo ? 0.5 : (asset?.tickSize || 5);
+  const pointStep = isWdo ? 0.5 : (asset?.tickSize || 5);
 
   // Parâmetros locais dedicados para o par (Compra / Venda) da estratégia ativa
   const [buyParams, setBuyParams] = useState({
@@ -238,11 +249,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
               <button
                 key={item.id}
                 onClick={() => handleSelectFamily(item.id)}
-                className={`flex flex-col justify-between p-2 rounded-lg border text-left transition-all cursor-pointer ${
-                  isSelected
+                className={`flex flex-col justify-between p-2 rounded-lg border text-left transition-all cursor-pointer ${isSelected
                     ? 'bg-indigo-950/70 border-indigo-500/80 text-white shadow-md shadow-indigo-950/40'
                     : 'bg-slate-900/70 border-slate-800/90 text-slate-300 hover:bg-slate-900 hover:border-slate-700'
-                }`}
+                  }`}
               >
                 <div className="flex items-center justify-between gap-1 w-full">
                   <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-950/80 text-indigo-300 border border-slate-800 truncate">
@@ -255,9 +265,8 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                       </span>
                     )}
                     <span
-                      className={`w-2 h-2 rounded-full ${
-                        isAnyActive ? 'bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]' : 'bg-slate-600'
-                      }`}
+                      className={`w-2 h-2 rounded-full ${isAnyActive ? 'bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]' : 'bg-slate-600'
+                        }`}
                       title={isAnyActive ? 'Robô Ativo nesta estratégia' : 'Pausado'}
                     />
                   </span>
@@ -305,33 +314,30 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
           <div className="flex items-center gap-1 bg-slate-950/80 p-1 rounded-lg border border-slate-800">
             <button
               onClick={() => setSelectedSubTab('overview')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                selectedSubTab === 'overview'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${selectedSubTab === 'overview'
                   ? 'bg-slate-800 text-slate-100 shadow-xs'
                   : 'text-slate-400 hover:text-slate-200'
-              }`}
+                }`}
             >
               <BarChart2 className="w-3.5 h-3.5" />
               Visão Geral
             </button>
             <button
               onClick={() => setSelectedSubTab('trades')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                selectedSubTab === 'trades'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${selectedSubTab === 'trades'
                   ? 'bg-slate-800 text-slate-100 shadow-xs'
                   : 'text-slate-400 hover:text-slate-200'
-              }`}
+                }`}
             >
               <ListOrdered className="w-3.5 h-3.5" />
               Ordens & Posições ({allPositions.length})
             </button>
             <button
               onClick={() => setSelectedSubTab('params')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                selectedSubTab === 'params'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${selectedSubTab === 'params'
                   ? 'bg-slate-800 text-slate-100 shadow-xs'
                   : 'text-slate-400 hover:text-slate-200'
-              }`}
+                }`}
             >
               <Sliders className="w-3.5 h-3.5" />
               Parâmetros dos EAs
@@ -397,11 +403,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                   <button
                     key={idx}
                     onClick={() => applyPresetToBoth(p.patch)}
-                    className={`px-2.5 py-1 rounded border cursor-pointer transition-colors ${
-                      idx === 0
+                    className={`px-2.5 py-1 rounded border cursor-pointer transition-colors ${idx === 0
                         ? 'bg-indigo-950/90 hover:bg-indigo-900 text-indigo-200 border-indigo-700/70'
                         : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                    }`}
+                      }`}
                   >
                     {p.label}
                   </button>
@@ -452,11 +457,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
 
                       <button
                         onClick={() => onToggleRobot(buyMagic)}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                          buySnap.paused
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${buySnap.paused
                             ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-900/30 shadow-md'
                             : 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-900/30 shadow-md'
-                        }`}
+                          }`}
                       >
                         {buySnap.paused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5 fill-current" />}
                         {buySnap.paused ? 'Ativar Robô' : 'Pausar Robô'}
@@ -512,10 +516,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         <label className="text-[10px] text-emerald-400 font-semibold block mb-0.5">Take Profit (pts)</label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           value={buyParams.takeProfitPoints}
-                          onChange={(e) => updateBuyParam({ takeProfitPoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateBuyParam({ takeProfitPoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-emerald-800/70 rounded px-2 py-1 font-mono font-bold text-emerald-300 focus:outline-none focus:border-emerald-400"
                         />
                       </div>
@@ -523,10 +527,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         <label className="text-[10px] text-rose-400 font-semibold block mb-0.5">Stop Loss (pts)</label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           value={buyParams.stopLossPoints}
-                          onChange={(e) => updateBuyParam({ stopLossPoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateBuyParam({ stopLossPoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-rose-800/70 rounded px-2 py-1 font-mono font-bold text-rose-300 focus:outline-none focus:border-rose-400"
                         />
                       </div>
@@ -561,11 +565,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         <label className="text-[10px] text-amber-300 font-semibold block mb-0.5">Trailing Stop</label>
                         <button
                           onClick={() => updateBuyParam({ trailingStop: !buyParams.trailingStop })}
-                          className={`w-full py-1 px-2 rounded font-mono font-bold text-[11px] border cursor-pointer transition-colors ${
-                            buyParams.trailingStop
+                          className={`w-full py-1 px-2 rounded font-mono font-bold text-[11px] border cursor-pointer transition-colors ${buyParams.trailingStop
                               ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
                               : 'bg-slate-900 border-slate-800 text-slate-500'
-                          }`}
+                            }`}
                         >
                           {buyParams.trailingStop ? 'ATIVO (ON)' : 'DESATIVADO'}
                         </button>
@@ -576,11 +579,11 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         </label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           disabled={!buyParams.trailingStop}
                           value={buyParams.trailingActivationPoints}
-                          onChange={(e) => updateBuyParam({ trailingActivationPoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateBuyParam({ trailingActivationPoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-amber-800/60 rounded px-2 py-1 font-mono font-bold text-amber-200 disabled:opacity-40 focus:outline-none focus:border-amber-400"
                         />
                       </div>
@@ -590,11 +593,11 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         </label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           disabled={!buyParams.trailingStop}
                           value={buyParams.trailingDistancePoints}
-                          onChange={(e) => updateBuyParam({ trailingDistancePoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateBuyParam({ trailingDistancePoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-amber-800/60 rounded px-2 py-1 font-mono font-bold text-amber-200 disabled:opacity-40 focus:outline-none focus:border-amber-400"
                         />
                       </div>
@@ -604,7 +607,7 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         </label>
                         <input
                           type="number"
-                          step={5}
+                          step={pointStep}
                           min={0}
                           disabled={!buyParams.trailingStop}
                           value={buyParams.breakevenOffsetPoints}
@@ -730,11 +733,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
 
                       <button
                         onClick={() => onToggleRobot(sellMagic)}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                          sellSnap.paused
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${sellSnap.paused
                             ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-900/30 shadow-md'
                             : 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-900/30 shadow-md'
-                        }`}
+                          }`}
                       >
                         {sellSnap.paused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5 fill-current" />}
                         {sellSnap.paused ? 'Ativar Robô' : 'Pausar Robô'}
@@ -790,10 +792,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         <label className="text-[10px] text-emerald-400 font-semibold block mb-0.5">Take Profit (pts)</label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           value={sellParams.takeProfitPoints}
-                          onChange={(e) => updateSellParam({ takeProfitPoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateSellParam({ takeProfitPoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-emerald-800/70 rounded px-2 py-1 font-mono font-bold text-emerald-300 focus:outline-none focus:border-emerald-400"
                         />
                       </div>
@@ -801,10 +803,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         <label className="text-[10px] text-rose-400 font-semibold block mb-0.5">Stop Loss (pts)</label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           value={sellParams.stopLossPoints}
-                          onChange={(e) => updateSellParam({ stopLossPoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateSellParam({ stopLossPoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-rose-800/70 rounded px-2 py-1 font-mono font-bold text-rose-300 focus:outline-none focus:border-rose-400"
                         />
                       </div>
@@ -839,11 +841,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         <label className="text-[10px] text-amber-300 font-semibold block mb-0.5">Trailing Stop</label>
                         <button
                           onClick={() => updateSellParam({ trailingStop: !sellParams.trailingStop })}
-                          className={`w-full py-1 px-2 rounded font-mono font-bold text-[11px] border cursor-pointer transition-colors ${
-                            sellParams.trailingStop
+                          className={`w-full py-1 px-2 rounded font-mono font-bold text-[11px] border cursor-pointer transition-colors ${sellParams.trailingStop
                               ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
                               : 'bg-slate-900 border-slate-800 text-slate-500'
-                          }`}
+                            }`}
                         >
                           {sellParams.trailingStop ? 'ATIVO (ON)' : 'DESATIVADO'}
                         </button>
@@ -854,11 +855,11 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         </label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           disabled={!sellParams.trailingStop}
                           value={sellParams.trailingActivationPoints}
-                          onChange={(e) => updateSellParam({ trailingActivationPoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateSellParam({ trailingActivationPoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-amber-800/60 rounded px-2 py-1 font-mono font-bold text-amber-200 disabled:opacity-40 focus:outline-none focus:border-amber-400"
                         />
                       </div>
@@ -868,11 +869,11 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         </label>
                         <input
                           type="number"
-                          step={5}
-                          min={5}
+                          step={pointStep}
+                          min={minPointParam}
                           disabled={!sellParams.trailingStop}
                           value={sellParams.trailingDistancePoints}
-                          onChange={(e) => updateSellParam({ trailingDistancePoints: Math.max(5, Number(e.target.value)) })}
+                          onChange={(e) => updateSellParam({ trailingDistancePoints: Math.max(minPointParam, Number(e.target.value)) })}
                           className="w-full bg-slate-900 border border-amber-800/60 rounded px-2 py-1 font-mono font-bold text-amber-200 disabled:opacity-40 focus:outline-none focus:border-amber-400"
                         />
                       </div>
@@ -882,7 +883,7 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                         </label>
                         <input
                           type="number"
-                          step={5}
+                          step={pointStep}
                           min={0}
                           disabled={!sellParams.trailingStop}
                           value={sellParams.breakevenOffsetPoints}
@@ -1039,11 +1040,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                           </td>
                           <td className="py-2.5">
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                pos.type === 'BUY'
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${pos.type === 'BUY'
                                   ? 'bg-emerald-500/20 text-emerald-400'
                                   : 'bg-rose-500/20 text-rose-400'
-                              }`}
+                                }`}
                             >
                               {pos.type}
                             </span>
@@ -1080,13 +1080,12 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                           </td>
                           <td className="py-2.5">
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                pos.status === 'OPEN'
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${pos.status === 'OPEN'
                                   ? 'bg-amber-500/20 text-amber-300'
                                   : pos.status === 'CLOSED_PROFIT'
-                                  ? 'bg-emerald-500/20 text-emerald-400'
-                                  : 'bg-rose-500/20 text-rose-400'
-                              }`}
+                                    ? 'bg-emerald-500/20 text-emerald-400'
+                                    : 'bg-rose-500/20 text-rose-400'
+                                }`}
                             >
                               {pos.status}
                             </span>
@@ -1138,8 +1137,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                     <label className="text-slate-400 block mb-1">Stop Loss Inicial (pontos)</label>
                     <input
                       type="number"
+                      step={pointStep}
+                      min={minPointParam}
                       value={buyParams.stopLossPoints}
-                      onChange={(e) => updateBuyParam({ stopLossPoints: Number(e.target.value) })}
+                      onChange={(e) => updateBuyParam({ stopLossPoints: Math.max(minPointParam, Number(e.target.value)) })}
                       className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 font-mono text-slate-200"
                     />
                   </div>
@@ -1147,8 +1148,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                     <label className="text-slate-400 block mb-1">Take Profit (pontos)</label>
                     <input
                       type="number"
+                      step={pointStep}
+                      min={minPointParam}
                       value={buyParams.takeProfitPoints}
-                      onChange={(e) => updateBuyParam({ takeProfitPoints: Number(e.target.value) })}
+                      onChange={(e) => updateBuyParam({ takeProfitPoints: Math.max(minPointParam, Number(e.target.value)) })}
                       className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 font-mono text-slate-200"
                     />
                   </div>
@@ -1173,9 +1176,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                       <label className="text-[10px] text-slate-400 block mb-1">Gatilho (+pts)</label>
                       <input
                         type="number"
-                        min={5}
+                        step={pointStep}
+                        min={minPointParam}
                         value={buyParams.trailingActivationPoints}
-                        onChange={(e) => updateBuyParam({ trailingActivationPoints: Math.max(5, Number(e.target.value)) })}
+                        onChange={(e) => updateBuyParam({ trailingActivationPoints: Math.max(minPointParam, Number(e.target.value)) })}
                         className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-slate-200"
                       />
                     </div>
@@ -1183,9 +1187,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                       <label className="text-[10px] text-slate-400 block mb-1">Distância Trail (pts)</label>
                       <input
                         type="number"
-                        min={5}
+                        step={pointStep}
+                        min={minPointParam}
                         value={buyParams.trailingDistancePoints}
-                        onChange={(e) => updateBuyParam({ trailingDistancePoints: Math.max(5, Number(e.target.value)) })}
+                        onChange={(e) => updateBuyParam({ trailingDistancePoints: Math.max(minPointParam, Number(e.target.value)) })}
                         className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-slate-200"
                       />
                     </div>
@@ -1193,6 +1198,7 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                       <label className="text-[10px] text-slate-400 block mb-1">Piso BE (+pts)</label>
                       <input
                         type="number"
+                        step={pointStep}
                         min={0}
                         value={buyParams.breakevenOffsetPoints}
                         onChange={(e) => updateBuyParam({ breakevenOffsetPoints: Math.max(0, Number(e.target.value)) })}
@@ -1248,8 +1254,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                     <label className="text-slate-400 block mb-1">Stop Loss Inicial (pontos)</label>
                     <input
                       type="number"
+                      step={pointStep}
+                      min={minPointParam}
                       value={sellParams.stopLossPoints}
-                      onChange={(e) => updateSellParam({ stopLossPoints: Number(e.target.value) })}
+                      onChange={(e) => updateSellParam({ stopLossPoints: Math.max(minPointParam, Number(e.target.value)) })}
                       className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 font-mono text-slate-200"
                     />
                   </div>
@@ -1257,8 +1265,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                     <label className="text-slate-400 block mb-1">Take Profit (pontos)</label>
                     <input
                       type="number"
+                      step={pointStep}
+                      min={minPointParam}
                       value={sellParams.takeProfitPoints}
-                      onChange={(e) => updateSellParam({ takeProfitPoints: Number(e.target.value) })}
+                      onChange={(e) => updateSellParam({ takeProfitPoints: Math.max(minPointParam, Number(e.target.value)) })}
                       className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 font-mono text-slate-200"
                     />
                   </div>
@@ -1283,9 +1293,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                       <label className="text-[10px] text-slate-400 block mb-1">Gatilho (+pts)</label>
                       <input
                         type="number"
-                        min={5}
+                        step={pointStep}
+                        min={minPointParam}
                         value={sellParams.trailingActivationPoints}
-                        onChange={(e) => updateSellParam({ trailingActivationPoints: Math.max(5, Number(e.target.value)) })}
+                        onChange={(e) => updateSellParam({ trailingActivationPoints: Math.max(minPointParam, Number(e.target.value)) })}
                         className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-slate-200"
                       />
                     </div>
@@ -1293,9 +1304,10 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                       <label className="text-[10px] text-slate-400 block mb-1">Distância Trail (pts)</label>
                       <input
                         type="number"
-                        min={5}
+                        step={pointStep}
+                        min={minPointParam}
                         value={sellParams.trailingDistancePoints}
-                        onChange={(e) => updateSellParam({ trailingDistancePoints: Math.max(5, Number(e.target.value)) })}
+                        onChange={(e) => updateSellParam({ trailingDistancePoints: Math.max(minPointParam, Number(e.target.value)) })}
                         className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 font-mono text-slate-200"
                       />
                     </div>
@@ -1303,6 +1315,7 @@ export const DirectionalEAsPanel: React.FC<DirectionalEAsPanelProps> = ({
                       <label className="text-[10px] text-slate-400 block mb-1">Piso BE (+pts)</label>
                       <input
                         type="number"
+                        step={pointStep}
                         min={0}
                         value={sellParams.breakevenOffsetPoints}
                         onChange={(e) => updateSellParam({ breakevenOffsetPoints: Math.max(0, Number(e.target.value)) })}

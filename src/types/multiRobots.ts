@@ -53,7 +53,7 @@ export const MULTI_ROBOTS: Record<MultiRobotId, MultiRobotSpec> = {
     defaultSlPoints: 200,
     defaultTpPoints: 400,
     tickSize: 20,
-    pointValue: 0.01,
+    pointValue: 0.1,
   },
 };
 

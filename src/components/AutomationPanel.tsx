@@ -372,6 +372,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   // Números do ativo da estratégia (R$/ponto e tick). Só converte e rotula: nenhum parâmetro,
   // campo ou ordem desta tela muda por causa disso.
   const asset = resolveAsset(config.symbol, config.assetId);
+  const isWdo = Boolean(
+    asset?.id?.toUpperCase().includes('WDO') ||
+    asset?.id?.toUpperCase().includes('DOL') ||
+    asset?.prefixes?.some((p) => p.toUpperCase().includes('WDO') || p.toUpperCase().includes('DOL')) ||
+    asset?.primarySymbol?.toUpperCase().includes('WDO') ||
+    asset?.primarySymbol?.toUpperCase().includes('DOL') ||
+    (asset?.decimals && asset.decimals > 0)
+  );
   const slFinancial = pointsToBRL(config.stopLossPoints, config.contracts, asset).toFixed(2);
   const tpFinancial = pointsToBRL(config.takeProfitPoints, config.contracts, asset).toFixed(2);
 
@@ -1425,9 +1433,9 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     </div>
                     <input
                       type="range"
-                      min="5"
-                      max="50"
-                      step="5"
+                      min={isWdo ? "0.5" : "5"}
+                      max={isWdo ? "10" : "50"}
+                      step={isWdo ? "0.5" : "5"}
                       value={config.pullbackCustomPoints}
                       onChange={(e) => handleConfigChange('pullbackCustomPoints', Number(e.target.value))}
                       className="w-full accent-emerald-500"

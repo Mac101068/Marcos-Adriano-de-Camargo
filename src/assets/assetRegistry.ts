@@ -186,7 +186,7 @@ export const ASSETS: Record<AssetId, AssetSpec> = {
     watermarkCaption: 'Bitcoin Futuro · B3',
     // Prefixos ordenados por especificidade (maiores primeiro)
     prefixes: ['BTCBR', 'BITX', 'WBRA', 'BTC', 'BIT'],
-    pointValue: 0.01, // 1 tick de 20 pts = R$ 0,20 -> 1 pt = R$ 0,01
+    pointValue: 0.1, // B3 Futuro de Bitcoin (BIT/BTC): 1 contrato = 0,1 BTC -> 1 pt = R$ 0,10 (1 tick de 20 pts = R$ 2,00)
     tickSize: 20,
     decimals: 0,
     basePrice: 440000,

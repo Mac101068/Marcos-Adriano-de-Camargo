@@ -3500,29 +3500,22 @@ export default function App() {
                     const oppositeType = signalType === 'BUY' ? 'SELL' : 'BUY';
 
                     updatedPrev = prev.map((o) => {
-
-                      if (o.status === 'OPEN' && o.type === oppositeType) {
+                      if (o.status === 'OPEN' && o.type === oppositeType && isOrderForAsset(o, asset)) {
+                        if (!isPriceSaneForAsset(tick.price, asset) || !isPriceSaneForAsset(o.entryPrice, asset)) {
+                          return o;
+                        }
 
                         const pts = o.type === 'BUY' ? tick.price - o.entryPrice : o.entryPrice - tick.price;
 
                         return {
-
                           ...o,
-
                           status: 'CLOSED_MANUAL' as const,
-
                           exitPrice: tick.price,
-
                           pointsResult: pts,
-
                           financialResult: pointsToBRL(pts, o.contracts, asset),
-
                         };
-
                       }
-
                       return o;
-
                     });
 
                   } else if (config.hedgeOppositeAction === 'IGNORE_NEW') {
@@ -3738,6 +3731,15 @@ export default function App() {
 
 
         let updated = prevOrders.map((ord) => {
+          // Isolamento por ativo: ticks de WIN NÃO podem processar nem encerrar ordens de WDO ou BIT (e vice-versa).
+          // Sem essa verificação, um tick de WIN (171.000 pts) liquidava posições de WDO (5.500 pts) gerando PnL fictício de +R$ 1.600.000,00!
+          if (!isOrderForAsset(ord, asset)) {
+            return ord;
+          }
+          if (!isPriceSaneForAsset(ord.entryPrice, asset)) {
+            return ord;
+          }
+
           // Ordens de TODOS os EAs direcionais (Hedge 100001/100002 e 201001…206002) são geridas só pelo
           // DirectionalRobot.onTick. Antes só o par Hedge era isolado: as outras estratégias caíam aqui e
           // o trailing/SL/TP do robô principal brigava com o break even do próprio EA.
@@ -6105,7 +6107,8 @@ export default function App() {
 
             // Despacha o sinal gerado diretamente para os Robôs Hedge se for do ativo ativo ou do robô
             const sigType = data.signal as 'BUY' | 'SELL';
-            if (sigType && data.price && !isReplayingRef.current) {
+            const isOutsideTradingWindow = config.tradingHoursEnabled && !isWithinTradingWindow(Number(data.timestamp) || Date.now(), config);
+            if (sigType && data.price && !isReplayingRef.current && !isOutsideTradingWindow) {
               const bRes = directionalRobots.buy.onSignal(sigType, Number(data.boxIndex) || 0, Number(data.price));
               const sRes = directionalRobots.sell.onSignal(sigType, Number(data.boxIndex) || 0, Number(data.price));
 
@@ -9125,9 +9128,8 @@ export default function App() {
         action: 'SYNC_EA_CONFIG',
         config: updated,
       }));
-      // O backfill é por contrato: ao trocar de ativo, o gráfico novo precisa do próprio pregão
-      // (o Dólar não recebia nada porque o pedido saía com o símbolo do ativo anterior).
-      wsRef.current.send(JSON.stringify({ action: 'GET_BACKFILL', symbol: chartSymbolFor(next), days: 5, boxPoints: assetParams.boxPoints }));
+      // O backfill é enviado automaticamente pelo backend ao processar SELECT_ASSET se o símbolo mudar.
+      // Enviar GET_BACKFILL imediatamente após SELECT_ASSET duplicava a carga massiva de ticks no WebSocket.
       wsRef.current.send(JSON.stringify({ action: 'LIST_LOCAL_PREGOES', symbol: chartSymbolFor(next) }));
     }
 
@@ -9174,23 +9176,27 @@ export default function App() {
 const hojeLocalRef = useRef<string>(hojeLocalKey());
 
 // ------------------------------------------------------------------
-// RESET DE ESTADO DA BOLETA — troca de ativo OU virada de pregão (dia).
-// Cada ativo opera de forma isolada: trocar de ativo (WIN ↔ WDO ↔ BIT) ou
-// virar o dia zera contratos abertos e o PnL acumulado da boleta, eliminando
-// o "estado sujo" (ex.: contratos de WIN do dia anterior ao abrir o WDO hoje).
-// Não reseta no primeiro mount para preservar as ordens restauradas do storage
-// (comportamento de F5). Não quebra o envio de ordens — apenas limpa o state
-// de exibição (contratos e PnL).
+// ESTADO DA BOLETA — troca de ativo OU virada de pregão (dia).
+// Cada ativo opera de forma isolada: o filtro isOrderForAsset(o, asset)
+// já garante que a boleta exiba apenas as ordens do ativo ativo.
+// Na troca de ativo, preservamos as ordens em memória (para poder alternar
+// entre WIN, WDO e BIT sem perder o histórico do pregão de cada um).
+// Apenas atualizamos a referência do ativo anterior.
+// A virada do dia (hojeLocalKey) continua zerando para iniciar novo pregão limpo.
 // ------------------------------------------------------------------
 const prevAssetIdRef = useRef<string | null>(null);
 
 useEffect(() => {
-  // Troca de ativo: limpa o livro completamente (cada ativo tem seu próprio bucket).
-  if (prevAssetIdRef.current !== null && prevAssetIdRef.current !== asset.id) {
-    setOrders([]);
-    sessionStartRef.current = Date.now();
-  }
   prevAssetIdRef.current = asset.id;
+}, [asset.id]);
+
+// Reinicializa o preço corrente ao trocar de ativo: usa o basePrice do novo ativo
+// em vez de retainer o valor do ativo anterior (evita que a boleta fique com
+// o preço de WIN/R$ 171.500 ao abrir o WDO, por exemplo).
+useEffect(() => {
+  if (prevAssetIdRef.current !== null && prevAssetIdRef.current !== asset.id) {
+    setCurrentPrice(referencePrice(asset));
+  }
 }, [asset.id]);
 
 // Detecção autônoma de virada de dia (pregão): zera a boleta quando o dia muda.
@@ -9324,8 +9330,14 @@ useEffect(() => {
       (o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT' && isOrderForAsset(o, asset) && (isReplayOrPaper || (o.exitTimestamp ?? 0) >= sessionStartRef.current)
     );
 
-    const localRealizedProfit = closed.reduce((a, o) => a + Math.max(0, o.financialResult || 0), 0);
-    const localRealizedLoss = closed.reduce((a, o) => a + Math.min(0, o.financialResult || 0), 0);
+    // Sanitização de segurança: descarta ordens com valores aberrantes (ex: bugs de entryPrice=0 multiplicados pelo preço do ativo)
+    const validClosed = closed.filter((o) => {
+      const res = Math.abs(o.financialResult || 0);
+      return Number.isFinite(res) && res < 500000;
+    });
+
+    const localRealizedProfit = validClosed.reduce((a, o) => a + Math.max(0, o.financialResult || 0), 0);
+    const localRealizedLoss = validClosed.reduce((a, o) => a + Math.min(0, o.financialResult || 0), 0);
     const buy = sideBook('BUY');
     const sell = sideBook('SELL');
 
