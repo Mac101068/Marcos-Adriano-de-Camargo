@@ -119,6 +119,11 @@ STRATEGY_ENABLED = {
     999999: True,    # ATIVADO: Boleta Manual
     100001: True,    # ATIVADO: RoboCompra (Hedge)
     100002: True,    # ATIVADO: RoboVenda (Hedge)
+    # Magics das 4 Estratégias por Ativo (WIN, WDO, BIT)
+    201001: True, 201002: True, 201003: True,  # 10R Pirâmide
+    204001: True, 204002: True, 204003: True,  # Reteste
+    205001: True, 205002: True, 205003: True,  # Scalper 10R
+    206001: True, 206002: True, 206003: True,  # Trend 10R
     # Default é False se não listado
 }
 
@@ -747,10 +752,17 @@ MAGIC_NUMBER = 102030
 MANUAL_ORDER_MAGIC = 999999
 
 # Magics que o operador dispara direto: boleta manual (999999), robôs direcionais (100001 compra,
-# 100002 venda) e varais (1501xx/1502xx/1503xx). Eles NÃO esperam o ARM — o clique no cartão é o
-# consentimento. A trava de ambiente (ordens_bloqueadas) continua segurando a entrada acima disso.
+# 100002 venda), varais (1501xx/1502xx/1503xx) e as 4 estratégias autônomas por ativo (201xxx a 206xxx).
+# Eles NÃO esperam o ARM — o clique no cartão é o consentimento.
+ASSET_STRATEGY_MAGICS = (
+    201001, 201002, 201003,  # 10R Pirâmide (WIN, WDO, BIT)
+    204001, 204002, 204003,  # Reteste (WIN, WDO, BIT)
+    205001, 205002, 205003,  # Scalper 10R (WIN, WDO, BIT)
+    206001, 206002, 206003,  # Trend 10R (WIN, WDO, BIT)
+)
+
 OPERATOR_MAGICS = (MANUAL_ORDER_MAGIC, 100001, 100002,
-                   150101, 150201, 150301, 150102, 150202, 150302)
+                   150101, 150201, 150301, 150102, 150202, 150302) + ASSET_STRATEGY_MAGICS
 
 ORDER_COMMENT = "Renko10R_Flow"
 
@@ -2253,7 +2265,9 @@ class MT5OrderManager:
         box_close = float(box.get("close", 0.0))
 
         positions = mt5.positions_get(symbol=self.symbol)
-        active_positions = [p for p in (positions or []) if p.magic == self.magic_number]
+        # Gerencia trailing stop para a ordem do robô atual e para posições de Trend (206xxx)
+        trend_magics = {self.magic_number, 206001, 206002, 206003}
+        active_positions = [p for p in (positions or []) if p.magic in trend_magics]
         if not active_positions:
             return False
 
