@@ -13,7 +13,7 @@ import {
   RENKO_R_MIN,
   resolveAsset,
 } from '../assets/assetRegistry';
-import { EaConfigService } from '../services/eaConfigService';
+import { EaConfigService, toAssetKey } from '../services/eaConfigService';
 import { ShadowRobotPanel } from './ShadowRobotPanel';
 import { SHADOW_LABEL } from '../services/shadowRobotService';
 import {
@@ -657,15 +657,44 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         summary={`em uso: ${config.profileName || '—'} · abrir e tocar num perfil aplica na hora`}
       >
         <div className="flex flex-col gap-1.5">
-          {builtInPresets.map((p) => (
-            <PresetRow
-              key={p.id}
-              preset={p}
-              accent="emerald"
-              isCurrent={config.profileName === p.name}
-              onApply={() => handleApplyPreset(p)}
-            />
-          ))}
+          {(() => {
+            const currentAssetKey = toAssetKey(config.assetId || config.symbol);
+            const homologadosPresets = builtInPresets.filter((p) => (p.targetAsset || 'WIN') === currentAssetKey);
+            const outrosPresets = builtInPresets.filter((p) => (p.targetAsset || 'WIN') !== currentAssetKey);
+            return (
+              <>
+                {homologadosPresets.length > 0 && (
+                  <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider px-1 pt-1 pb-0.5 flex items-center gap-1.5">
+                    <span>🎯 Homologados para {currentAssetKey}</span>
+                  </div>
+                )}
+                {homologadosPresets.map((p) => (
+                  <PresetRow
+                    key={p.id}
+                    preset={p}
+                    accent="emerald"
+                    isCurrent={config.profileName === p.name}
+                    onApply={() => handleApplyPreset(p)}
+                  />
+                ))}
+
+                {outrosPresets.length > 0 && (
+                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider px-1 pt-2 pb-0.5 flex items-center gap-1.5">
+                    <span>🌐 Demais Ativos</span>
+                  </div>
+                )}
+                {outrosPresets.map((p) => (
+                  <PresetRow
+                    key={p.id}
+                    preset={p}
+                    accent="neutral"
+                    isCurrent={config.profileName === p.name}
+                    onApply={() => handleApplyPreset(p)}
+                  />
+                ))}
+              </>
+            );
+          })()}
 
           {/* Perfis Salvos pelo Usuário */}
           {customProfiles.map((cp) => (

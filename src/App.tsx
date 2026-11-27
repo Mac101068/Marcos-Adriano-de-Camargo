@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 
-import { Tick, RenkoBox, TradeOrder, AutomationConfig, TerminalStats, MT5ConnectionState, LocalPregao, MANUAL_ORDER_MAGIC, mainRobotMagic, SessionGap } from './types/trading';
+import { Tick, RenkoBox, TradeOrder, AutomationConfig, TerminalStats, MT5ConnectionState, LocalPregao, MANUAL_ORDER_MAGIC, mainRobotMagic, SessionGap, AssetKey } from './types/trading';
 
 import { RenkoFlowEngine } from './utils/renkoCalculator';
 
@@ -187,7 +187,7 @@ import { UserProfile } from './types/auth';
 
 import { AuthService } from './services/authService';
 
-import { EaConfigService } from './services/eaConfigService';
+import { EaConfigService, toAssetKey } from './services/eaConfigService';
 
 import { OrderAuditService } from './services/orderAuditService';
 
@@ -220,6 +220,8 @@ import { TechnicalEvaluationView } from './components/TechnicalEvaluationView';
 
 import { AlertChip } from './components/AlertChip';
 import { ActiveEAsChartHud } from './components/ActiveEAsChartHud';
+import { AssetStrategyPanel } from './components/AssetStrategyPanel';
+import { loadStoredAssetStrategies, saveStoredAssetStrategies, AssetStrategyState } from './types/assetStrategies';
 
 import { StrategyLibraryService, mergeConfig, splitStrategyPatch } from './services/strategyLibraryService';
 
@@ -365,6 +367,8 @@ type ReplayRunSummary = {
   fonte?: HistoryMeta;
 
   tickCount: number;
+
+  pregaoLabel?: string;
 
 };
 
@@ -564,6 +568,15 @@ export default function App() {
 
     return StrategyLibraryService.resolveOperational(strategy, mergedWithAsset);
 
+  });
+
+  const [configsByAsset, setConfigsByAsset] = useState<Record<AssetKey, AutomationConfig>>(() => {
+    const loadedAll = EaConfigService.loadAllConfigsByAsset();
+    const currKey = toAssetKey(config.assetId || config.symbol);
+    return {
+      ...loadedAll,
+      [currKey]: config,
+    };
   });
 
   /**
@@ -799,27 +812,25 @@ export default function App() {
   // =========================================================================
 
   const [chartSeries, setChartSeries] = useState<ChartSeries>(() => {
-
     try {
-
-      const saved = localStorage.getItem('fluxo_chart_series_v1');
-
+      const initKey = toAssetKey(config.assetId || config.symbol);
+      const saved = localStorage.getItem(`fluxo_chart_series_${initKey}`) || localStorage.getItem('fluxo_chart_series_v1');
       if (saved === 'renko' || saved === 'range') return saved;
-
     } catch (e) {
-
       // Ignora
-
     }
-
     return 'renko';
-
   });
 
+  const [rangePoints, setRangePoints] = useState<number>(() => {
+    const initKey = toAssetKey(config.assetId || config.symbol);
+    return Number(localStorage.getItem(`fluxo_chart_range_pts_${initKey}`)) || Number(localStorage.getItem('fluxo_chart_range_pts_v1')) || 100;
+  });
 
-  const [rangePoints, setRangePoints] = useState<number>(() => Number(localStorage.getItem('fluxo_chart_range_pts_v1')) || 100);
-
-  const [timeframeSec, setTimeframeSec] = useState<number>(() => Number(localStorage.getItem('fluxo_chart_time_sec_v1')) || 30);
+  const [timeframeSec, setTimeframeSec] = useState<number>(() => {
+    const initKey = toAssetKey(config.assetId || config.symbol);
+    return Number(localStorage.getItem(`fluxo_chart_time_sec_${initKey}`)) || Number(localStorage.getItem('fluxo_chart_time_sec_v1')) || 30;
+  });
 
   const [rangeBoxes, setRangeBoxes] = useState<RenkoBox[]>([]);
 
@@ -854,6 +865,40 @@ export default function App() {
     focusedRobotAsset, setFocusedRobotAsset,
     multiRobotStates, setMultiRobotStates,
   } = useMultiRobots();
+
+  // Estratégias por Ativo com Autonomia e Persistência individual (WIN, WDO, BIT)
+  const [assetStrategies, setAssetStrategies] = useState<Record<AssetKey, AssetStrategyState[]>>(() => loadStoredAssetStrategies());
+
+  useEffect(() => {
+    saveStoredAssetStrategies(assetStrategies);
+  }, [assetStrategies]);
+
+  const handleToggleStrategyActive = useCallback((strategyId: string) => {
+    setAssetStrategies((prev) => {
+      const k = toAssetKey(asset.id);
+      const list = prev[k] || [];
+      const nextList = list.map((s) => (s.id === strategyId ? { ...s, isActive: !s.isActive } : s));
+      return { ...prev, [k]: nextList };
+    });
+  }, [asset.id]);
+
+  const handleToggleStrategyHedge = useCallback((strategyId: string) => {
+    setAssetStrategies((prev) => {
+      const k = toAssetKey(asset.id);
+      const list = prev[k] || [];
+      const nextList = list.map((s) => (s.id === strategyId ? { ...s, isHedged: !s.isHedged } : s));
+      return { ...prev, [k]: nextList };
+    });
+  }, [asset.id]);
+
+  const handleResetStrategyPnl = useCallback((strategyId: string) => {
+    setAssetStrategies((prev) => {
+      const k = toAssetKey(asset.id);
+      const list = prev[k] || [];
+      const nextList = list.map((s) => (s.id === strategyId ? { ...s, pnl: 0, trades: 0 } : s));
+      return { ...prev, [k]: nextList };
+    });
+  }, [asset.id]);
 
   const mobileMoreTabsActive = ['simulador', 'comparativo', 'avaliacao', 'audit', 'settings', 'studio', 'docs', 'admin', 'python'].includes(activeTab);
 
@@ -2033,22 +2078,18 @@ export default function App() {
   // Persiste a escolha de série e as escalas experimentais no navegador
 
   useEffect(() => {
-
     try {
-
+      const k = toAssetKey(config.assetId || config.symbol);
+      localStorage.setItem(`fluxo_chart_series_${k}`, chartSeries);
+      localStorage.setItem(`fluxo_chart_range_pts_${k}`, String(rangePoints));
+      localStorage.setItem(`fluxo_chart_time_sec_${k}`, String(timeframeSec));
       localStorage.setItem('fluxo_chart_series_v1', chartSeries);
-
       localStorage.setItem('fluxo_chart_range_pts_v1', String(rangePoints));
-
       localStorage.setItem('fluxo_chart_time_sec_v1', String(timeframeSec));
-
     } catch (e) {
-
       // Ignora
-
     }
-
-  }, [chartSeries, rangePoints, timeframeSec]);
+  }, [chartSeries, rangePoints, timeframeSec, config.assetId, config.symbol]);
 
 
 
@@ -4786,8 +4827,8 @@ export default function App() {
           brokerCompany: 'MetaTrader 5 Live Bridge',
         });
         setIsSimulating(false); // Pausa simulação quando conectado ao MT5 real
-        // Preserva a integridade da boleta e da sessão caso esteja em replay ou reconectando
-        if (!isReplayingRef.current) {
+        // Preserva a integridade da boleta e da sessão ao (re)conectar: não avança sessionStartRef se já iniciado hoje
+        if (!isReplayingRef.current && (!sessionStartRef.current || new Date(sessionStartRef.current).toDateString() !== new Date().toDateString())) {
           sessionStartRef.current = Date.now();
         }
         setLatestToast({
@@ -5053,7 +5094,9 @@ export default function App() {
                   magic?: number;
                   time?: number;
                 }> = payload.data.positions;
-                const dealsList: any[] = Array.isArray(payload.data?.deals) ? payload.data.deals : [];
+                const dealsList: any[] = Array.isArray(payload.data?.deals) && payload.data.deals.length > 0
+                  ? payload.data.deals
+                  : (Array.isArray(mt5State.deals) ? mt5State.deals : []);
 
                 const relevantLive = livePositions.filter((p) => isSymbolForAsset(p.symbol, curActiveAsset));
                 const liveTicketSet = new Set(relevantLive.map((p) => p.ticket));
@@ -5068,14 +5111,20 @@ export default function App() {
                   // Só encerra ordens que já possuíam ticket definitivo no MT5 e que de fato saíram do liveTicketSet.
                   // Ordens recém-disparadas ou aguardando vinculação não são prematuramente descartadas.
                   if (isAlive && !isRecent && hasRealTicket && !liveTicketSet.has(o.ticket!)) {
-                    const exitDeal = dealsList.slice().reverse().find((d) => (d.order === o.ticket || d.ticket === o.ticket) && isSymbolForAsset(d.symbol, curActiveAsset));
+                    const exitDeal = dealsList.slice().reverse().find((d) =>
+                      ((d.position_id && d.position_id === o.ticket) || d.order === o.ticket || d.ticket === o.ticket) &&
+                      isSymbolForAsset(d.symbol, curActiveAsset)
+                    );
                     const safeEntry = isPriceSaneForAsset(o.entryPrice, curActiveAsset) ? o.entryPrice : curActiveAsset.basePrice;
                     const rawExit = exitDeal && Number(exitDeal.price) > 0 ? Number(exitDeal.price) : curPrice;
                     const safeExit = isPriceSaneForAsset(rawExit, curActiveAsset) ? rawExit : safeEntry;
-                    const finRes = exitDeal ? Number(exitDeal.profit || 0) : (o.financialResult ?? 0);
                     const ptsRes = isPriceSaneForAsset(safeExit, curActiveAsset) && isPriceSaneForAsset(safeEntry, curActiveAsset)
                       ? (o.type === 'BUY' ? (safeExit - safeEntry) : (safeEntry - safeExit))
                       : (o.pointsResult ?? 0);
+                    const calculatedFin = pointsToBRL(ptsRes, o.remainingContracts || o.contracts || 1, curActiveAsset);
+                    const finRes = exitDeal && Number.isFinite(exitDeal.profit) && exitDeal.profit !== 0
+                      ? Number(exitDeal.profit)
+                      : (Number.isFinite(calculatedFin) && calculatedFin !== 0 ? calculatedFin : (o.financialResult ?? 0));
                     const isWin = finRes >= 0;
                     return {
                       ...o,
@@ -5175,6 +5224,8 @@ export default function App() {
                       status: 'OPEN',
                       source: 'MT5_LIVE',
                       magicNumber: pos.magic,
+                      session_type: (pos as any).session_type || (payload.data?.session_type as any) || 'DEMO',
+                      is_replay: Boolean((pos as any).is_replay ?? payload.data?.is_replay ?? false),
                       stopLoss: posSl > 0 ? posSl : fallbackSl,
                       takeProfit: posTp > 0 ? posTp : fallbackTp,
                       triggerReason: 'Execução MT5 Terminal',
@@ -5782,6 +5833,10 @@ export default function App() {
 
               brokerCompany: payload.data.brokerCompany ?? prev.brokerCompany,
 
+              session_type: payload.data?.session_type ?? prev.session_type,
+
+              is_replay: payload.data?.is_replay ?? prev.is_replay,
+
               balance: payload.data.balance ?? prev.balance,
 
               equity: payload.data.equity ?? prev.equity,
@@ -5838,7 +5893,8 @@ export default function App() {
             }
 
             // Sincroniza posições vivas a cada pulso de equity broadcast (atualiza boleta e caixas)
-            if (Array.isArray(payload.data?.positions)) {
+            // (Trava de isolamento: NUNCA injeta posições ao vivo do MT5 dentro de uma sessão de Replay!)
+            if (Array.isArray(payload.data?.positions) && !isReplaying && !isReplayingRef.current) {
               setOrders((prev) => {
                 const curActiveAsset = activeAssetRef.current;
                 const curPrice = currentPriceRef.current;
@@ -5858,7 +5914,9 @@ export default function App() {
                   magic?: number;
                   time?: number;
                 }> = payload.data.positions;
-                const dealsList: any[] = Array.isArray(payload.data?.deals) ? payload.data.deals : [];
+                const dealsList: any[] = Array.isArray(payload.data?.deals) && payload.data.deals.length > 0
+                  ? payload.data.deals
+                  : (Array.isArray(mt5State.deals) ? mt5State.deals : []);
 
                 const relevantLive = livePositions.filter((p) => isSymbolForAsset(p.symbol, curActiveAsset));
                 const liveTicketSet = new Set(relevantLive.map((p) => p.ticket));
@@ -5872,14 +5930,20 @@ export default function App() {
                   // Só encerra ordens que já possuíam ticket definitivo no MT5 e que de fato saíram do liveTicketSet.
                   // Ordens recém-disparadas ou aguardando vinculação não são prematuramente descartadas.
                   if (isAlive && !isRecent && hasRealTicket && !liveTicketSet.has(o.ticket!)) {
-                    const exitDeal = dealsList.slice().reverse().find((d) => (d.order === o.ticket || d.ticket === o.ticket) && isSymbolForAsset(d.symbol, curActiveAsset));
+                    const exitDeal = dealsList.slice().reverse().find((d) =>
+                      ((d.position_id && d.position_id === o.ticket) || d.order === o.ticket || d.ticket === o.ticket) &&
+                      isSymbolForAsset(d.symbol, curActiveAsset)
+                    );
                     const safeEntry = isPriceSaneForAsset(o.entryPrice, curActiveAsset) ? o.entryPrice : curActiveAsset.basePrice;
                     const rawExit = exitDeal && Number(exitDeal.price) > 0 ? Number(exitDeal.price) : curPrice;
                     const safeExit = isPriceSaneForAsset(rawExit, curActiveAsset) ? rawExit : safeEntry;
-                    const finRes = exitDeal ? Number(exitDeal.profit || 0) : (o.financialResult ?? 0);
                     const ptsRes = isPriceSaneForAsset(safeExit, curActiveAsset) && isPriceSaneForAsset(safeEntry, curActiveAsset)
                       ? (o.type === 'BUY' ? (safeExit - safeEntry) : (safeEntry - safeExit))
                       : (o.pointsResult ?? 0);
+                    const calculatedFin = pointsToBRL(ptsRes, o.remainingContracts || o.contracts || 1, curActiveAsset);
+                    const finRes = exitDeal && Number.isFinite(exitDeal.profit) && exitDeal.profit !== 0
+                      ? Number(exitDeal.profit)
+                      : (Number.isFinite(calculatedFin) && calculatedFin !== 0 ? calculatedFin : (o.financialResult ?? 0));
                     const isWin = finRes >= 0;
                     return {
                       ...o,
@@ -5968,6 +6032,8 @@ export default function App() {
                       status: 'OPEN',
                       source: 'MT5_LIVE',
                       magicNumber: pos.magic,
+                      session_type: (pos as any).session_type || (payload.data?.session_type as any) || 'DEMO',
+                      is_replay: Boolean((pos as any).is_replay ?? payload.data?.is_replay ?? false),
                       stopLoss: posSl > 0 ? posSl : fallbackSl,
                       takeProfit: posTp > 0 ? posTp : fallbackTp,
                       triggerReason: 'Execução MT5 Terminal',
@@ -6554,6 +6620,10 @@ export default function App() {
 
         magicNumber: MANUAL_ORDER_MAGIC,
 
+        session_type: (isReplaying || isReplayingRef.current || isSimulating) ? 'REPLAY' : 'DEMO',
+
+        is_replay: Boolean(isReplaying || isReplayingRef.current || isSimulating),
+
         triggerReason:
 
           role === 'MAIN'
@@ -6694,6 +6764,10 @@ export default function App() {
       source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'MANUAL',
 
       magicNumber: MANUAL_ORDER_MAGIC,
+
+      session_type: (isReplaying || isReplayingRef.current || isSimulating) ? 'REPLAY' : 'DEMO',
+
+      is_replay: Boolean(isReplaying || isReplayingRef.current || isSimulating),
 
       triggerReason: `Disparo Manual via Terminal (${config.contracts} ctros)`,
 
@@ -7238,7 +7312,7 @@ export default function App() {
 
     days: number; speed: number; seed: number; operated: boolean; aborted: boolean;
 
-    source: 'REAL' | 'SYNTHETIC'; volumeSource?: VolumeSource; origin?: 'LIVE' | 'BANK'; fonte?: HistoryMeta; tickCount: number;
+    source: 'REAL' | 'SYNTHETIC'; volumeSource?: VolumeSource; origin?: 'LIVE' | 'BANK'; fonte?: HistoryMeta; tickCount: number; pregaoLabel?: string;
 
   } | null>(null);
 
@@ -7363,6 +7437,19 @@ export default function App() {
           maxDrawdownFinancial: metrics.maxDrawdownFinancial,
           orders: [...orders],
         });
+
+        // Atualiza o PnL acumulado no painel de estratégias do ativo correspondente
+        const totalRunPnl = closedOrdersForReplay.reduce((acc, o) => acc + (o.financialResult || 0), 0);
+        setAssetStrategies((prev) => {
+          const k = toAssetKey(asset.id);
+          const list = prev[k] || [];
+          const activeIdx = list.findIndex((s) => s.isActive);
+          const targetIdx = activeIdx >= 0 ? activeIdx : 0;
+          const nextList = list.map((s, idx) =>
+            idx === targetIdx ? { ...s, pnl: s.pnl + totalRunPnl, trades: s.trades + closedOrdersForReplay.length } : s
+          );
+          return { ...prev, [k]: nextList };
+        });
       }
 
     } catch {
@@ -7473,6 +7560,15 @@ export default function App() {
       const daysToRequest = Math.max(1, Math.min(10, targetDays));
       const synthetic = () =>
         generateHistoricalTicks(daysToRequest, referencePrice(asset), seed, asset);
+
+      // Se o usuário selecionou Mercado Sintético explicitamente, gera imediatamente com o Seed pedido
+      if (targetDate === 'synthetic' || (!targetDate && selectedPregaoValue === 'synthetic')) {
+        return {
+          ticks: synthetic(),
+          source: 'SYNTHETIC' as const,
+          note: `Mercado Sintético Monte Carlo gerado via Seed #${seed}.`,
+        };
+      }
 
       const socket = wsRef.current;
 
@@ -7777,11 +7873,16 @@ export default function App() {
 
     // Modo OPERA agora sempre liberado no Replay em modo Paper Trading (sem envio à corretora)
     const operate = replayOperates;
+    const isSyntheticRun = dayKeyOverride === 'synthetic' || (!dayKeyOverride && selectedPregaoValue === 'synthetic');
     setLatestToast({
       id: `replay-start-${Date.now()}`,
       type: 'INFO',
-      title: '⏳ CARREGANDO PREGÃO DO REPLAY...',
-      description: operate
+      title: isSyntheticRun
+        ? `🎲 INICIANDO REPLAY SINTÉTICO (SEED #${seedForRun})`
+        : '⏳ CARREGANDO PREGÃO REAL B3...',
+      description: isSyntheticRun
+        ? `Gerando mercado estocástico calibrado para ${asset.label} com Seed #${seedForRun}.`
+        : operate
         ? 'Preparando dados do pregão e ligando simulação (paper trading com confluência de fluxo)...'
         : 'Carregando dados históricos para reprodução no gráfico e indicador de fluxo.',
       timestamp: Date.now(),
@@ -7824,13 +7925,16 @@ export default function App() {
       const rangeEng = rangeEngineRef.current;
       const timeEng = timeEngineRef.current;
 
-      const targetDayToUse = dayKeyOverride || selectedPregaoDate || undefined;
+      const targetDayToUse = dayKeyOverride || (selectedPregaoValue === 'synthetic' ? 'synthetic' : (selectedPregaoDate || undefined));
       const run = await resolveReplayTicks(replayTargetDays, seedForRun, targetDayToUse);
       const rawTicks = run.ticks;
 
       if (!rawTicks || rawTicks.length === 0) {
         isReplayingRef.current = false;
         setIsReplaying(false);
+
+        // Isolamento de sessão: limpa ordens simuladas de replay para a sessão DEMO retornar sem contaminação
+        setOrders((prev) => prev.filter((o) => (o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY')) !== 'REPLAY'));
         setLatestToast({
           id: `replay-empty-${Date.now()}`,
           type: 'SELL',
@@ -8230,6 +8334,9 @@ export default function App() {
         isReplayingRef.current = false;
         setIsReplaying(false);
 
+        // Isolamento de sessão: limpa ordens simuladas de replay para a sessão DEMO retornar sem contaminação
+        setOrders((prev) => prev.filter((o) => (o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY')) !== 'REPLAY'));
+
         // Fim do ensaio: a ponte volta ao estado ao vivo e restaura o último pregão na tela.
         try {
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -8242,12 +8349,14 @@ export default function App() {
 
         // [isReplaying], porque aqui o `orders` deste fechamento ainda não foi commitado.
 
+        const pregaoDateStr = targetDayToUse && targetDayToUse !== 'synthetic' ? targetDayToUse.split('-').reverse().join('/') : undefined;
         pendingReplayMetaRef.current = {
 
-          days: replayTargetDays, speed: pace.speed, seed: seedForRun, operated: operate, aborted,
+          days: replayTargetDays, speed: pace.speed, seed: run.source === 'REAL' ? 0 : seedForRun, operated: operate, aborted,
 
           source: run.source, volumeSource: run.volumeSource, origin: run.origin, fonte: run.fonte,
           tickCount: ticks.length,
+          pregaoLabel: run.source === 'REAL' ? (pregaoDateStr || label) : undefined,
 
         };
 
@@ -8271,7 +8380,7 @@ export default function App() {
                 } reproduzidos com sucesso no pregão de ${label}.`
           } ${
             run.source === 'REAL'
-              ? `Fonte: ${fonteReplayLabel(run.source, run.volumeSource, run.fonte, run.origin)}.`
+              ? `Fonte: Fita Real B3 (${pregaoDateStr || label}), ${fonteReplayLabel(run.source, run.volumeSource, run.fonte, run.origin)}.`
               : `Seed do pregão: #${seedForRun}.`
           } Velocidade ${pace.speed}x.${operate ? ' Operações ativas na simulação (Paper Trading).' : ' Replay silencioso (OPERA desligado).'}`,
 
@@ -8970,6 +9079,9 @@ export default function App() {
     const next = ASSETS[id];
     if (!next) return;
 
+    const prevAssetKey = toAssetKey(asset.id || config.symbol);
+    const nextAssetKey = toAssetKey(id);
+
     // 1. Salva o snapshot completo do ativo que estava na tela
     const currentState = assetStateRef.current[asset.id];
     if (currentState) {
@@ -8985,7 +9097,14 @@ export default function App() {
     }
     OrderAuditService.saveIntradayOrders(orders, asset.id);
 
-    // Salva os parâmetros da boleta/estratégia do ativo que está saindo para persistência individualizada
+    // Salva os parâmetros e escalas do ativo saindo em seu slot individual
+    EaConfigService.saveConfigForAsset(prevAssetKey, config);
+    try {
+      localStorage.setItem(`fluxo_chart_series_${prevAssetKey}`, chartSeries);
+      localStorage.setItem(`fluxo_chart_range_pts_${prevAssetKey}`, String(rangePoints));
+      localStorage.setItem(`fluxo_chart_time_sec_${prevAssetKey}`, String(timeframeSec));
+    } catch {}
+
     saveAssetTradeParams(asset.id, {
       boxPoints: config.boxPoints,
       stopLossPoints: config.stopLossPoints,
@@ -9016,42 +9135,44 @@ export default function App() {
       });
     }
 
-    const assetParams = getAssetTradeParams(id);
     const unconfirmed = next.status === 'a_confirmar';
 
-    // Os parâmetros da Boleta e do motor (SL, TP, Parcial, BE, Trailing, Lote, Box, Range, MinDelta)
-    // são INDIVIDUALIZADOS POR ATIVO: cada contrato possui sua própria escala, volatilidade e margem.
-    const assetOwned = {
-      boxPoints: assetParams.boxPoints,
-      stopLossPoints: assetParams.stopLossPoints,
-      takeProfitPoints: assetParams.takeProfitPoints,
-      partialPoints: assetParams.partialPoints,
-      breakevenOffsetPoints: assetParams.breakevenOffsetPoints,
-      trailingDistancePoints: assetParams.trailingDistancePoints,
-      breakevenTriggerPoints: (assetParams as any).breakevenTriggerPoints ?? 0,
-      breakevenLockPoints: (assetParams as any).breakevenLockPoints ?? 0,
-      minDeltaThreshold: assetParams.minDeltaThreshold,
-      contracts: assetParams.contracts,
-    };
+    // 2. Carrega a configuração estritamente isolada do novo ativo
+    const loadedNextConfig = EaConfigService.loadSavedConfigForAsset(nextAssetKey);
     const updated: AutomationConfig = {
-      ...config,
+      ...loadedNextConfig,
       assetId: id,
-      // Gráfico no vigente do ativo novo (sem vencimento confirmado, cai na contínua do registro).
       symbol: chartSymbolFor(next),
-      ...assetOwned,
-      // Ensaio de spec não homologado nunca acorda o Robô (decisão 2 do plano).
-      active: unconfirmed ? false : config.active,
+      active: unconfirmed ? false : loadedNextConfig.active,
       lastSavedTimestamp: Date.now(),
     };
 
     activeAssetIdRef.current = id;
+    EaConfigService.saveConfigForAsset(nextAssetKey, updated);
     EaConfigService.saveConfig(updated);
+    setConfigsByAsset((prev) => ({
+      ...prev,
+      [prevAssetKey]: config,
+      [nextAssetKey]: updated,
+    }));
     setConfig(updated);
     setReplayOperates(false);
 
-    // Motores e eixos no preço de referência do ativo novo; o livro é o DELE (persistido à parte).
-    const nextRangePts = assetParams.rangePoints || next.tradeDefaults.rangePoints;
-    setRangePoints(nextRangePts);
+    // 3. Restaura as escalas e visualização isoladas do novo ativo
+    let nextRangePts = next.tradeDefaults.rangePoints;
+    try {
+      const nextSeries = (localStorage.getItem(`fluxo_chart_series_${nextAssetKey}`) as ChartSeries) || 'renko';
+      setChartSeries(nextSeries);
+      const savedRange = Number(localStorage.getItem(`fluxo_chart_range_pts_${nextAssetKey}`));
+      if (savedRange && Number.isFinite(savedRange)) {
+        nextRangePts = savedRange;
+      }
+      setRangePoints(nextRangePts);
+      const nextTimeSec = Number(localStorage.getItem(`fluxo_chart_time_sec_${nextAssetKey}`)) || 30;
+      setTimeframeSec(nextTimeSec);
+    } catch {}
+
+    const assetParams = getAssetTradeParams(id);
     const targetState = assetStateRef.current[id];
 
     const isPriceSane = (p?: number) =>
@@ -9144,11 +9265,18 @@ export default function App() {
       : nextSaved.filter((o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT');
     setOrders(filteredNext);
 
-    if (config.strategyId) {
-      StrategyLibraryService.updateStrategyConfig(config.strategyId, {
+    if (updated.strategyId) {
+      StrategyLibraryService.updateStrategyConfig(updated.strategyId, {
         assetId: id,
         symbol: chartSymbolFor(next),
-        ...assetOwned,
+        boxPoints: updated.boxPoints,
+        stopLossPoints: updated.stopLossPoints,
+        takeProfitPoints: updated.takeProfitPoints,
+        partialPoints: updated.partialPoints,
+        breakevenOffsetPoints: updated.breakevenOffsetPoints,
+        trailingDistancePoints: updated.trailingDistancePoints,
+        minDeltaThreshold: updated.minDeltaThreshold,
+        contracts: updated.contracts,
       });
     }
 
@@ -9162,6 +9290,7 @@ export default function App() {
       }));
       wsRef.current.send(JSON.stringify({
         action: 'SYNC_EA_CONFIG',
+        assetKey: nextAssetKey,
         config: updated,
       }));
       // O backfill é enviado automaticamente pelo backend ao processar SELECT_ASSET se o símbolo mudar.
@@ -9253,14 +9382,19 @@ useEffect(() => {
 }, [asset.id]);
 
   const stats: TerminalStats = React.useMemo(() => {
+    const isReplaySession = Boolean(isReplaying || isReplayingRef.current || isSimulating);
+    const currentSessionType: 'DEMO' | 'REPLAY' = isReplaySession ? 'REPLAY' : 'DEMO';
+    const isReplayOrPaperStats = isReplaySession || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
 
-    const isReplayOrPaperStats = isReplaying || isSimulating || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
+    const isSameDayOrder = (ts?: number) => Boolean(ts && new Date(ts).toDateString() === new Date().toDateString());
 
-    const closed = orders.filter(
-
-      (o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT' && isOrderForAsset(o, asset) && (isReplayOrPaperStats || (o.exitTimestamp ?? 0) >= sessionStartRef.current)
-
-    );
+    const closed = orders.filter((o) => {
+      if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') return false;
+      if (!isOrderForAsset(o, asset)) return false;
+      const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+      if (oSess !== currentSessionType) return false;
+      return isReplayOrPaperStats || (o.exitTimestamp ?? 0) >= sessionStartRef.current || isSameDayOrder(o.exitTimestamp);
+    });
 
     const winning = closed.filter((o) => (o.financialResult || 0) > 0);
 
@@ -9320,15 +9454,24 @@ useEffect(() => {
 
   const hedgeBook: HedgeBook = React.useMemo(() => {
     // Posições abertas no hedge só existem enquanto estiver conectado ao MT5 ou rodando replay/simulador
-    const isReplayActive = isReplaying || isReplayingRef.current;
-    const canHaveLivePositions = mt5State.status === 'CONNECTED' || isReplayActive || isSimulating;
+    const isReplayActive = Boolean(isReplaying || isReplayingRef.current || isSimulating);
+    const currentSessionType: 'DEMO' | 'REPLAY' = isReplayActive ? 'REPLAY' : 'DEMO';
+    const canHaveLivePositions = mt5State.status === 'CONNECTED' || isReplayActive;
 
     const sideBook = (type: 'BUY' | 'SELL'): HedgeSideBook => {
       const filled = canHaveLivePositions
-        ? orders.filter((o) => o.status === 'OPEN' && o.type === type && isOrderForAsset(o, asset))
+        ? orders.filter((o) => {
+            if (o.status !== 'OPEN' || o.type !== type || !isOrderForAsset(o, asset)) return false;
+            const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+            return oSess === currentSessionType;
+          })
         : [];
       const pending = canHaveLivePositions
-        ? orders.filter((o) => o.status === 'PENDING_LIMIT' && o.type === type && isOrderForAsset(o, asset)).length
+        ? orders.filter((o) => {
+            if (o.status !== 'PENDING_LIMIT' || o.type !== type || !isOrderForAsset(o, asset)) return false;
+            const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+            return oSess === currentSessionType;
+          }).length
         : 0;
       let ctros = 0;
       let avgNum = 0;
@@ -9365,11 +9508,15 @@ useEffect(() => {
     // Ordens fechadas da sessão: DEVEM PERMANECER VISÍVEIS após o encerramento do replay
     // (para permitir a análise e auditoria na boleta), sendo zeradas apenas ao iniciar
     // um novo replay ou com o retorno do mercado real (MT5 conectado).
-    const isReplayOrPaper = isReplayActive || isSimulating || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
+    const isReplayOrPaper = isReplayActive || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
 
-    const closed = orders.filter(
-      (o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT' && isOrderForAsset(o, asset) && (isReplayOrPaper || (o.exitTimestamp ?? 0) >= sessionStartRef.current)
-    );
+    const isSameDayOrder = (ts?: number) => Boolean(ts && new Date(ts).toDateString() === new Date().toDateString());
+
+    const closed = orders.filter((o) => {
+      if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT' || !isOrderForAsset(o, asset)) return false;
+      const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+      return oSess === currentSessionType && (isReplayOrPaper || (o.exitTimestamp ?? 0) >= sessionStartRef.current || isSameDayOrder(o.exitTimestamp));
+    });
 
     // Sanitização de segurança: descarta ordens com valores aberrantes (ex: bugs de entryPrice=0 multiplicados pelo preço do ativo)
     const validClosed = closed.filter((o) => {
@@ -9382,7 +9529,11 @@ useEffect(() => {
     const buy = sideBook('BUY');
     const sell = sideBook('SELL');
 
-    const traded = orders.filter((o) => o.status !== 'PENDING_LIMIT' && isOrderForAsset(o, asset) && (isReplayOrPaper || o.timestamp >= sessionStartRef.current));
+    const traded = orders.filter((o) => {
+      if (o.status === 'PENDING_LIMIT' || !isOrderForAsset(o, asset)) return false;
+      const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+      return oSess === currentSessionType && (isReplayOrPaper || o.timestamp >= sessionStartRef.current || isSameDayOrder(o.timestamp));
+    });
 
     const localBuyContractsToday = traded.filter((o) => o.type === 'BUY').reduce((a, o) => a + (o.contracts || 1), 0);
     const localSellContractsToday = traded.filter((o) => o.type === 'SELL').reduce((a, o) => a + (o.contracts || 1), 0);
@@ -9390,8 +9541,7 @@ useEffect(() => {
     // Quando conectado ao MetaTrader 5 SEM estar em replay:
     // os contratos e o resultado são buscados do MT5. Se houver estatísticas por ativo, usamos do ativo corrente.
     // Se a tela está em replay ativo ou contém ordens de replay, isola 100% os números locais iniciando em zero.
-    const hasReplayOrders = (isReplaying || isSimulating) && orders.length > 0 && orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
-    const isRealMT5 = mt5State.status === 'CONNECTED' && !isReplayActive && !isSimulating && !hasReplayOrders;
+    const isRealMT5 = mt5State.status === 'CONNECTED' && !isReplayActive && currentSessionType === 'DEMO';
     const statsBySym = (mt5State as any).dayStatsBySymbol;
     const isBitAsset = asset.id.includes('BTC') || asset.id.includes('BIT') || asset.prefixes.includes('BIT');
     const assetPrefix = isBitAsset ? 'BIT' : (asset.id || 'WIN').substring(0, 3).toUpperCase();
@@ -9417,11 +9567,16 @@ useEffect(() => {
           mt5Stats?.totalContractsToday || (buyContractsToday + sellContractsToday),
           buyContractsToday + sellContractsToday
         );
-    const realizedProfit = mt5Stats ? mt5Stats.realizedProfit : localRealizedProfit;
-    const realizedLoss = mt5Stats ? mt5Stats.realizedLoss : localRealizedLoss;
+
+    const hasMt5Deals = Boolean(mt5Stats && mt5Stats.dealsCount > 0 && (mt5Stats.realizedProfit !== 0 || mt5Stats.realizedLoss !== 0));
+    const realizedProfit = hasMt5Deals ? (mt5Stats?.realizedProfit || 0) : localRealizedProfit;
+    const realizedLoss = hasMt5Deals ? (mt5Stats?.realizedLoss || 0) : localRealizedLoss;
 
     const floatingTotal = (buy.liveBRL + buy.partialBRL + sell.liveBRL + sell.partialBRL);
-    const rawNetRealized = mt5Stats ? Number(mt5Stats.netRealized) : (Number(realizedProfit) + Number(realizedLoss));
+    const localNetRealized = Number(localRealizedProfit) + Number(localRealizedLoss);
+    const rawNetRealized = hasMt5Deals
+      ? Number(mt5Stats?.netRealized ?? (realizedProfit + realizedLoss))
+      : localNetRealized;
     const dayPnl = (Number.isFinite(rawNetRealized) ? rawNetRealized : 0) + (Number.isFinite(floatingTotal) ? floatingTotal : 0);
 
     return {
@@ -9485,10 +9640,14 @@ useEffect(() => {
     if (mt5State.status !== 'CONNECTED' && !isReplaying && !isSimulating) {
       return [];
     }
+    const isReplaySession = Boolean(isReplaying || isReplayingRef.current || isSimulating);
+    const currentSessionType: 'DEMO' | 'REPLAY' = isReplaySession ? 'REPLAY' : 'DEMO';
     const seenTickets = new Set<number>();
     const list = orders.filter((o) => {
       if (o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT') return false;
       if (!isOrderForAsset(o, asset)) return false;
+      const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+      if (oSess !== currentSessionType) return false;
       if (o.ticket) {
         if (seenTickets.has(o.ticket)) return false;
         seenTickets.add(o.ticket);
@@ -9501,6 +9660,14 @@ useEffect(() => {
       return a.timestamp - b.timestamp;
     });
   }, [orders, asset, mt5State.status, isReplaying, isSimulating]);
+
+  // Lista de ordens estritamente isolada pela sessão atual (DEMO vs REPLAY)
+  // Alimenta abas de Histórico, Auditoria e Curva de Equity sem contaminação cruzada
+  const currentSessionOrders = React.useMemo(() => {
+    const isReplaySession = Boolean(isReplaying || isReplayingRef.current || isSimulating);
+    const currentSessionType: 'DEMO' | 'REPLAY' = isReplaySession ? 'REPLAY' : 'DEMO';
+    return orders.filter((o) => (o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY')) === currentSessionType);
+  }, [orders, isReplaying, isSimulating]);
 
 
 
@@ -9922,13 +10089,33 @@ useEffect(() => {
             ★ {activeStrategyName || 'Configuração Atual (Manual)'}
           </option>
         )}
-        <optgroup label="── 🏛️ PRESETS OFICIAIS B3 ──" className="bg-slate-950 font-bold text-emerald-400">
-          {builtInPresets.map((p) => (
-            <option key={p.id} value={`preset:${p.id}`} className="bg-slate-900 text-slate-100 font-normal">
-              {p.name}
-            </option>
-          ))}
-        </optgroup>
+        {(() => {
+          const activeKey = toAssetKey(config.assetId || config.symbol);
+          const homologados = builtInPresets.filter((p) => (p.targetAsset || 'WIN') === activeKey);
+          const outros = builtInPresets.filter((p) => (p.targetAsset || 'WIN') !== activeKey);
+          return (
+            <>
+              {homologados.length > 0 && (
+                <optgroup label={`── 🎯 HOMOLOGADOS PARA ${activeKey} ──`} className="bg-slate-950 font-bold text-emerald-400">
+                  {homologados.map((p) => (
+                    <option key={p.id} value={`preset:${p.id}`} className="bg-slate-900 text-slate-100 font-normal">
+                      {p.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {outros.length > 0 && (
+                <optgroup label="── 🌐 DEMAIS ATIVOS B3 ──" className="bg-slate-950 font-bold text-slate-400">
+                  {outros.map((p) => (
+                    <option key={p.id} value={`preset:${p.id}`} className="bg-slate-900 text-slate-400 font-normal">
+                      [{p.targetAsset}] {p.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </>
+          );
+        })()}
         <optgroup label="── 🎨 MINHAS ESTRATÉGIAS (ESTÚDIO) ──" className="bg-slate-950 font-bold text-sky-400">
           {strategyLibrary.length === 0 ? (
             <option value="" disabled className="bg-slate-900 text-slate-500 italic">
@@ -10198,11 +10385,18 @@ useEffect(() => {
                     const d = val.replace('date:', '');
                     setSelectedPregaoDate(d);
                     changeReplayDays(1);
+                  } else if (val === 'synthetic') {
+                    setSelectedPregaoDate(null);
                   }
                 }}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                title="Escolha o pregão dos últimos 10 dias para o replay"
+                title="Escolha o pregão dos últimos 10 dias ou mercado sintético para o replay"
               >
+                <optgroup label="── 🎲 SIMULAÇÃO SINTÉTICA ──" className="bg-slate-950 font-bold text-amber-400">
+                  <option value="synthetic" className="bg-slate-900 text-amber-300 font-semibold">
+                    🎲 Mercado Sintético (Monte Carlo / Seed)
+                  </option>
+                </optgroup>
                 {currentAssetPregoes.length > 0 && (
                   <optgroup label={`── 📂 ÚLTIMOS 10 PREGÕES (${chartSymbolFor(asset)}) ──`} className="bg-slate-950 font-bold text-emerald-400">
                     {currentAssetPregoes.map((p, idx) => (
@@ -10240,9 +10434,17 @@ useEffect(() => {
           {/* Botão de Disparo / Indicador de Replay Ativo — Clean, sem roxo, sem bordas */}
           {!isReplaying ? (
             <button
-              onClick={() => handleReplayHistory(replayDays, undefined, selectedPregaoDate || undefined)}
+              onClick={() => handleReplayHistory(
+                replayDays,
+                undefined,
+                selectedPregaoValue === 'synthetic' ? 'synthetic' : (selectedPregaoDate || undefined)
+              )}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded text-slate-200 hover:text-white hover:bg-slate-800/60 text-[11px] font-bold cursor-pointer transition-all select-none ml-2"
-              title="Iniciar simulação com os dados reais do pregão selecionado"
+              title={
+                selectedPregaoValue === 'synthetic'
+                  ? `Iniciar simulação com mercado sintético (Seed ${replaySeed === null ? 'AUTO' : `#${replaySeed}`})`
+                  : `Iniciar simulação com dados reais do pregão selecionado (${getPregaoCompactCode(selectedPregaoValue)})`
+              }
             >
               <Play className="w-3.5 h-3.5 fill-emerald-400 text-emerald-400" />
               <span>Replay</span>
@@ -10265,34 +10467,50 @@ useEffect(() => {
             </div>
           )}
 
-          {/* Seed do pregão sintético: fonte aumentada e sem caixa no manual */}
-          <div className="flex items-center gap-1 shrink-0 ml-1">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Seed</span>
-            <button
-              onClick={() => setReplaySeed((prev) => (prev === null ? lastReplay?.seed ?? randomReplaySeed() : null))}
-              className={`px-1 py-0 rounded text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer font-mono tabular-nums ${
-                replaySeed === null
-                  ? 'text-slate-400 hover:text-slate-100'
-                  : 'text-emerald-400 hover:text-emerald-300'
-              }`}
-              title={
-                replaySeed === null
-                  ? `AUTO: cada corrida sorteia um pregão sintético diferente. Clique para FIXAR o seed da última corrida.`
-                  : `Pregão sintético FIXO (seed #${replaySeed}): toda corrida reproduz o MESMO mercado. Clique para voltar ao AUTO.`
-              }
-            >
-              {replaySeed === null ? 'AUTO' : `#${replaySeed}`}
-            </button>
-            {replaySeed !== null && (
+          {/* Controle Integrado de Seed & Fita: em sintonia com a escolha de Pregão Real vs Sintético */}
+          {selectedPregaoValue === 'synthetic' ? (
+            <div className="flex items-center gap-1 shrink-0 ml-1 bg-amber-950/40 border border-amber-600/40 px-1.5 py-0.5 rounded shadow-sm">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-amber-400">Seed</span>
               <button
-                onClick={() => setReplaySeed(randomReplaySeed())}
-                className="p-0.5 rounded text-slate-500 hover:text-slate-200 transition-colors cursor-pointer"
-                title="Sortear outro seed fixo"
+                onClick={() => setReplaySeed((prev) => (prev === null ? lastReplay?.seed ?? randomReplaySeed() : null))}
+                className={`px-1 py-0 rounded text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer font-mono tabular-nums ${
+                  replaySeed === null
+                    ? 'text-amber-300 hover:text-white'
+                    : 'text-emerald-400 hover:text-emerald-300'
+                }`}
+                title={
+                  replaySeed === null
+                    ? `AUTO: cada corrida sorteia um pregão sintético diferente. Clique para FIXAR o seed da última corrida.`
+                    : `Pregão sintético FIXO (seed #${replaySeed}): toda corrida reproduz o MESMO mercado. Clique para voltar ao AUTO.`
+                }
               >
-                <RefreshCw className="w-3 h-3" />
+                {replaySeed === null ? 'AUTO' : `#${replaySeed}`}
               </button>
-            )}
-          </div>
+              {replaySeed !== null && (
+                <button
+                  onClick={() => setReplaySeed(randomReplaySeed())}
+                  className="p-0.5 rounded text-amber-400 hover:text-white transition-colors cursor-pointer"
+                  title="Sortear outro seed fixo"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedPregaoValue('synthetic');
+                setSelectedPregaoDate(null);
+              }}
+              className="flex items-center gap-1 shrink-0 ml-1 px-1.5 py-0.5 rounded bg-emerald-950/30 border border-emerald-800/40 text-[10px] text-emerald-400 hover:bg-emerald-900/40 transition-colors cursor-pointer"
+              title={`Fita Real B3 (${selectedPregaoDate ? selectedPregaoDate.split('-').reverse().join('/') : 'Flow'}): ticks gravados 100% reais e determinísticos da B3 (Seed não se aplica à fita real). Clique para alternar para Simulação Sintética com Seed.`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span className="font-semibold uppercase tracking-wider">Fita Real B3</span>
+              <span className="text-slate-500 font-mono text-[9px]">(Sem Seed)</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
 
@@ -10373,9 +10591,9 @@ useEffect(() => {
 
                 lastReplay.source === 'REAL'
 
-                  ? `${fonteReplayLabel(lastReplay.source, lastReplay.volumeSource, lastReplay.fonte, lastReplay.origin)}, ${lastReplay.tickCount.toLocaleString('pt-BR')} ticks na tela`
+                  ? `Fita Real B3 (${lastReplay.pregaoLabel || 'Fita'}), ${fonteReplayLabel(lastReplay.source, lastReplay.volumeSource, lastReplay.fonte, lastReplay.origin)}, ${lastReplay.tickCount.toLocaleString('pt-BR')} ticks na tela`
 
-                  : `SINTÉTICO, seed #${lastReplay.seed}`
+                  : `SINTÉTICO (Monte Carlo), seed #${lastReplay.seed}`
 
               }${lastReplay.aborted ? ' · interrompida no meio' : ''}.
 
@@ -10545,6 +10763,15 @@ ${
 
             {activeTab === 'chart' && (
               <div className="relative h-full w-full rounded-lg border border-slate-800 overflow-hidden flex flex-col">
+                {/* Painel de Autonomia por Ativo (WIN / WDO / BIT) com controles isolados e PnL */}
+                <AssetStrategyPanel
+                  assetId={toAssetKey(asset.id)}
+                  assetLabel={asset.label}
+                  strategies={assetStrategies[toAssetKey(asset.id)] || []}
+                  onToggleActive={handleToggleStrategyActive}
+                  onToggleHedge={handleToggleStrategyHedge}
+                  onResetPnl={handleResetStrategyPnl}
+                />
                 <ActiveEAsChartHud
                   allStrategySnapshots={allStrategySnapshots}
                   onToggleRobot={handleToggleDirectionalRobot}
@@ -10732,7 +10959,7 @@ ${
 
                 <EquityCurveView
 
-                  orders={orders}
+                  orders={currentSessionOrders}
 
                   stats={stats}
 
@@ -10831,7 +11058,7 @@ ${
 
                   ordersOpen={openOrders.length}
 
-                  ordersClosed={orders.filter((o) => o.status.startsWith('CLOSED') || o.status === 'EXPIRED_PULLBACK').length}
+                  ordersClosed={currentSessionOrders.filter((o) => o.status.startsWith('CLOSED') || o.status === 'EXPIRED_PULLBACK').length}
 
                   onStepTick={handleStepTick}
 
@@ -10897,7 +11124,7 @@ ${
 
                 <OrdersAndStats
 
-                  orders={orders}
+                  orders={currentSessionOrders}
 
                   stats={stats}
 
@@ -10923,7 +11150,7 @@ ${
 
                 <IntradayOrderAudit
 
-                  orders={orders}
+                  orders={currentSessionOrders}
 
                   currentPrice={currentPrice}
 

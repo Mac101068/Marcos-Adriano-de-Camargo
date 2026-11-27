@@ -41,13 +41,15 @@ export function useSession(asset: AssetSpec) {
   const [selectedPregaoValue, setSelectedPregaoValue] = useState<string>('');
 
   useEffect(() => {
+    if (selectedPregaoValue === 'synthetic') return;
     if (currentAssetPregoes.length > 0 && !selectedPregaoDate) {
       const first = currentAssetPregoes[0];
       setSelectedPregaoDate(first.date);
       setSelectedPregaoValue(`date:${first.date}`);
     }
-  }, [currentAssetPregoes, selectedPregaoDate]);
+  }, [currentAssetPregoes, selectedPregaoDate, selectedPregaoValue]);
   const getPregaoCompactCode = (val: string): string => {
+    if (val === 'synthetic') return '🎲 Sint';
     if (val.startsWith('date:')) {
       const d = val.replace('date:', '');
       const idx = currentAssetPregoes.findIndex((p) => p.date === d);

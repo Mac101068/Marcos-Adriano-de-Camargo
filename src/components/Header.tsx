@@ -509,6 +509,31 @@ export const Header: React.FC<HeaderProps> = ({
         )}
       </div>
 
+      {/* Zone 2: Abas por Ativo — controle independente de WIN, WDO, BIT */}
+      <nav className="flex items-center gap-1 bg-slate-900/80 p-0.5 rounded-lg border border-slate-800 shrink-0" aria-label="Ativos em operação">
+        {[
+          { id: 'WIN' as AssetId, label: 'WIN' },
+          { id: 'WDO' as AssetId, label: 'WDO' },
+          { id: 'BTCBR' as AssetId, label: 'BIT' },
+        ].map((item) => {
+          const spec = ASSETS[item.id];
+          const isActive = item.id === assetId;
+          return (
+            <button
+              key={item.id}
+              onClick={() => onSelectAsset(item.id)}
+              className={`flex items-center gap-1 h-6 px-2.5 rounded-md text-[10px] leading-none font-bold transition-all whitespace-nowrap cursor-pointer ${
+                isActive
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+              }`}
+              title={spec ? `${spec.label} — ${spec.contractNote}` : item.label}
+            >
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
       {/* Zone 2: Menu superior agrupado — encostado no título, ocupando a linha livre */}
       <nav className="hidden lg:flex items-center gap-1 bg-slate-900/80 p-0.5 rounded-lg border border-slate-800 flex-1 justify-start ml-1">
         <MenuGroup label="Gráficos" icon={LineChart} items={chartItems} activeTab={activeTab} onSelect={setActiveTab} />

@@ -1,5 +1,12 @@
-import { AutomationConfig, ConfigPreset, ShadowRobotConfig, ShadowScaleR } from '../types/trading';
+import { AutomationConfig, ConfigPreset, ShadowRobotConfig, ShadowScaleR, AssetKey } from '../types/trading';
 import { ASSETS, DEFAULT_ASSET_ID, chartSymbolFor, resolveAsset, type AssetId } from '../assets/assetRegistry';
+
+export function toAssetKey(assetIdOrSymbol?: string): AssetKey {
+  const upper = (assetIdOrSymbol || '').toUpperCase();
+  if (upper.includes('WDO') || upper.includes('DOL')) return 'WDO';
+  if (upper.includes('BIT') || upper.includes('BTC')) return 'BIT';
+  return 'WIN';
+}
 
 const STORAGE_KEY_CONFIG = 'fluxo_renko_ea_config_v3';
 const STORAGE_KEY_PROFILES = 'fluxo_renko_ea_profiles_v3';
@@ -129,6 +136,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-janela-fluxo',
     name: 'Janela de Fluxo & Agressão',
     badge: 'JANELA DE FLUXO',
+    targetAsset: 'WIN',
     description:
       'Estratégia direcional desenhada para capturar as janelas de desequilíbrio entre Fluxo e Agressão. ' +
       'Entra a mercado na confirmação da confluência (Delta institucional + Heikin-Ashi) e surfa a pernada ' +
@@ -169,6 +177,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-pyramid-flow-10r',
     name: '10R Pirâmide & Confluência (TP 50p + Surfe)',
     badge: 'PIRÂMIDE 50P',
+    targetAsset: 'WIN',
     description: 'Compra no fechamento de cada bloco verde com TP de 50 pts na pirâmide. Mantém a ordem principal aberta surfando até a virada do fluxo, com proteção: a cada TP de pirâmide o stop da mãe vai ao breakeven (a virada não devolve o lucro já colhido). Zeragem por inversão sem SL fixo.',
     config: {
       ...DEFAULT_EA_CONFIG,
@@ -200,6 +209,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-cv-win',
     name: 'C/V Acumulação por Sinal — Mini Índice (WIN)',
     badge: 'C/V ÍNDICE',
+    targetAsset: 'WIN',
     description:
       'Acumulação contínua por sinal no Mini Índice: abre no fluxo comprador/vendedor de cada box fechado, ' +
       'acumula contratos na mesma direção e zera tudo na virada de fluxo. Sem SL/TP fixo na mãe (saída por reversão). ' +
@@ -230,6 +240,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-cv-wdo',
     name: 'C/V Acumulação por Sinal — Mini Dólar (WDO)',
     badge: 'C/V DÓLAR',
+    targetAsset: 'WDO',
     description:
       'A mesma leitura de Acumulação por Sinal da C/V do índice, calibrada para o Mini Dólar: ' +
       'abre no C/V impresso a cada box fechado, acumula na mesma direção e zera tudo no sinal oposto. ' +
@@ -275,6 +286,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-pullback-wdo',
     name: 'Reteste na Abertura do Box — Mini Dólar (WDO)',
     badge: 'RETESTE DÓLAR',
+    targetAsset: 'WDO',
     description:
       'Setup de Pullback calibrado para o Mini Dólar comprovado em 23 pregões reais (fita MT5): ' +
       'Entra no reteste completo da abertura do box (2,5 pts / BOX_OPEN), com filtro Anti-Clímax ' +
@@ -314,6 +326,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-institucional',
     name: '10R Padrão Institucional (Reteste)',
     badge: 'RETESTE',
+    targetAsset: 'WIN',
     description: 'Entrada no Reteste/Pullback na abertura do box, Parcial +50 pts com Breakeven (+5 pts offset) e Trailing Stop de 50 pts.',
     config: {
       ...DEFAULT_EA_CONFIG,
@@ -341,6 +354,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-scalper',
     name: '10R Scalper Agressivo',
     badge: 'ALTA VELOCIDADE',
+    targetAsset: 'WIN',
     description: 'Entrada imediata a mercado no fechamento do box, alvo curto de 75 pts, saída parcial em 35 pts e Delta agressivo (150 ctros).',
     config: {
       ...DEFAULT_EA_CONFIG,
@@ -366,6 +380,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-trend',
     name: '10R Trend Follower (Tendência Longa)',
     badge: 'LONGO ALVO',
+    targetAsset: 'WIN',
     description: 'Pullback a 50% do box (25 pts), SL estendido de 150 pts, alvo de 250 pts e Trailing Stop de 75 pts para surfar grandes tendências.',
     config: {
       ...DEFAULT_EA_CONFIG,
@@ -393,6 +408,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
     id: 'preset-hedge',
     name: 'Hedge Multi-Posição B3',
     badge: 'HEDGE DUPLO',
+    targetAsset: 'WIN',
     description: 'Suporte a até 4 posições simultâneas (compra e venda), saídas parciais e stops individuais rastreados por ticket.',
     config: {
       ...DEFAULT_EA_CONFIG,
@@ -411,6 +427,37 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
       trailingStop: true,
       trailingActivationPoints: 60,
       trailingDistancePoints: 50,
+    },
+  },
+  {
+    id: 'preset-renko-bit',
+    name: '100R Fluxo & Volatilidade — Bitcoin B3 (BIT)',
+    badge: 'BITCOIN 100R',
+    targetAsset: 'BIT',
+    description:
+      'Estratégia calibrada para o Bitcoin Futuro da B3 (BIT/BTC): ' +
+      'Box de 100 pts (5 ticks de 20 pts), Stop Loss de 200 pts e Take Profit de 400 pts com Delta de 50 contratos. ' +
+      'Captura impulsos direcionais com isolamento das grandezas de cripto.',
+    config: {
+      ...DEFAULT_EA_CONFIG,
+      profileName: '100R Fluxo — Bitcoin B3',
+      strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
+      assetId: 'BTCBR',
+      symbol: chartSymbolFor(ASSETS.BTCBR),
+      boxPoints: 100,
+      contracts: 1,
+      minDeltaThreshold: 50,
+      stopLossPoints: 200,
+      takeProfitPoints: 400,
+      enablePartialExit: false,
+      trailingStop: false,
+      accountMode: 'HEDGE',
+      maxSimultaneousPositions: 5,
+      hedgeOppositeAction: 'CLOSE_OPPOSITE',
+      adaptiveThresholdEnabled: true,
+      adaptiveThresholdPercentile: 0.7,
+      adaptiveFloorMultiple: 1.6,
+      flowDivergenceMin: 0.5,
     },
   },
 ];
@@ -496,11 +543,98 @@ export class EaConfigService {
         lastSavedTimestamp: timestamp,
       };
       localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(configToSave));
+      // Salva também no slot individualizado do ativo
+      const assetKey = toAssetKey(config.assetId || config.symbol);
+      this.saveConfigForAsset(assetKey, configToSave);
       return { success: true, timestamp };
     } catch (e) {
       console.error('Falha ao salvar configuração do EA:', e);
       return { success: false, timestamp: Date.now() };
     }
+  }
+
+  public static getStorageKeyForAsset(assetKey: AssetKey): string {
+    return `fluxo_ea_config_v1_${assetKey}`;
+  }
+
+  public static getDefaultConfigForAsset(assetKey: AssetKey): AutomationConfig {
+    const assetId: AssetId = assetKey === 'BIT' ? 'BTCBR' : assetKey;
+    const spec = ASSETS[assetId] ?? ASSETS.WIN;
+    const td = spec.tradeDefaults;
+    return {
+      ...DEFAULT_EA_CONFIG,
+      assetId,
+      symbol: chartSymbolFor(spec),
+      boxPoints: td.boxPoints,
+      stopLossPoints: td.stopLossPoints,
+      takeProfitPoints: td.takeProfitPoints,
+      partialPoints: td.partialPoints,
+      breakevenOffsetPoints: td.breakevenOffsetPoints,
+      trailingDistancePoints: td.trailingDistancePoints,
+      minDeltaThreshold: td.minDeltaThreshold,
+      contracts: td.contracts,
+      profileName: `${spec.label} Padrão`,
+      lastSavedTimestamp: Date.now(),
+    };
+  }
+
+  public static loadSavedConfigForAsset(assetKey: AssetKey): AutomationConfig {
+    try {
+      const key = this.getStorageKeyForAsset(assetKey);
+      const saved = localStorage.getItem(key);
+      const def = this.getDefaultConfigForAsset(assetKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...def,
+          ...parsed,
+          assetId: (assetKey === 'BIT' ? 'BTCBR' : assetKey) as AssetId,
+        };
+      }
+      // Se não encontrou no slot individual, verifica se o STORAGE_KEY_CONFIG é deste ativo
+      const legacy = localStorage.getItem(STORAGE_KEY_CONFIG);
+      if (legacy) {
+        const parsedLegacy = JSON.parse(legacy);
+        if (toAssetKey(parsedLegacy.assetId || parsedLegacy.symbol) === assetKey) {
+          const cfg = {
+            ...def,
+            ...parsedLegacy,
+            assetId: (assetKey === 'BIT' ? 'BTCBR' : assetKey) as AssetId,
+          };
+          this.saveConfigForAsset(assetKey, cfg);
+          return cfg;
+        }
+      }
+      return def;
+    } catch (e) {
+      console.warn(`Erro ao carregar config do ativo ${assetKey}:`, e);
+      return this.getDefaultConfigForAsset(assetKey);
+    }
+  }
+
+  public static saveConfigForAsset(assetKey: AssetKey, config: AutomationConfig): { success: boolean; timestamp: number } {
+    try {
+      const timestamp = Date.now();
+      const configToSave: AutomationConfig = {
+        ...config,
+        assetId: (assetKey === 'BIT' ? 'BTCBR' : assetKey) as AssetId,
+        lastSavedTimestamp: timestamp,
+      };
+      const key = this.getStorageKeyForAsset(assetKey);
+      localStorage.setItem(key, JSON.stringify(configToSave));
+      return { success: true, timestamp };
+    } catch (e) {
+      console.error(`Falha ao salvar config do ativo ${assetKey}:`, e);
+      return { success: false, timestamp: Date.now() };
+    }
+  }
+
+  public static loadAllConfigsByAsset(): Record<AssetKey, AutomationConfig> {
+    return {
+      WIN: this.loadSavedConfigForAsset('WIN'),
+      WDO: this.loadSavedConfigForAsset('WDO'),
+      BIT: this.loadSavedConfigForAsset('BIT'),
+    };
   }
 
   /**
@@ -540,11 +674,13 @@ export class EaConfigService {
   public static saveCustomProfile(name: string, config: AutomationConfig): ConfigPreset {
     const profiles = this.getCustomProfiles();
     const id = `profile-custom-${Date.now()}`;
+    const assetK = toAssetKey(config.assetId || config.symbol);
     const newProfile: ConfigPreset = {
       id,
       name,
       badge: 'CUSTOM OPERADOR',
       isCustom: true,
+      targetAsset: assetK,
       description: `Setup personalizado salvo em ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`,
       config: {
         ...config,
@@ -623,6 +759,7 @@ export class EaConfigService {
   public static buildBridgeSyncMessage(config: AutomationConfig): string {
     return JSON.stringify({
       action: 'SYNC_EA_CONFIG',
+      assetKey: toAssetKey(config.assetId || config.symbol),
       symbol: config.symbol,
       strategyMode: config.strategyMode,
       minDeltaThreshold: config.minDeltaThreshold,

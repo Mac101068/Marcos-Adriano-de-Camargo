@@ -361,9 +361,9 @@ const volumeTag = (v?: string, fonte?: HistoryMeta) => {
 
 /** Rótulo de origem da rodada, uma construção só (o valor era chamado duas vezes por linha). */
 const origemRodada = (r: RoundRecord) => {
-  if (r.source !== 'REAL') return `SINTÉTICO · seed #${r.seed}`;
+  if (r.source !== 'REAL') return `SINTÉTICO (Monte Carlo) · Seed #${r.seed}`;
   const tag = volumeTag(r.volumeSource, r.fonte);
-  return tag ? `HISTÓRICO REAL (MT5) · ${tag}` : 'HISTÓRICO REAL (MT5)';
+  return tag ? `HISTÓRICO REAL B3 (MT5) · ${tag}` : 'HISTÓRICO REAL B3 (MT5)';
 };
 
 
@@ -580,7 +580,7 @@ const RoundsAudit: React.FC<{ rounds: RoundRecord[] }> = ({ rounds }) => {
 
             title={`${r.dateLabel} ${r.timeLabel} · ${r.days}d · ${r.speed}x · ${r.operated ? 'OPERA' : 'silencioso'}`}
 
-            summary={`#${r.seed} · ${r.source === 'REAL' ? 'REAL (MT5)' : 'sintético'} · ${r.counts.total} ação(ões): Robô ${r.counts.robot} · Sombra ${r.counts.shadow} · Coletor ${r.counts.collector}`}
+            summary={`${r.source === 'REAL' ? 'FITA REAL B3' : `Seed #${r.seed} (Sintético)`} · ${r.source === 'REAL' ? 'REAL (MT5)' : 'sintético'} · ${r.counts.total} ação(ões): Robô ${r.counts.robot} · Sombra ${r.counts.shadow} · Coletor ${r.counts.collector}`}
 
             trailing={
 

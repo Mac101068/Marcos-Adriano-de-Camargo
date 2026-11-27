@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Bot, ChevronDown, ChevronUp, Play, Pause, ExternalLink, ShieldCheck, Activity } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { Bot, ChevronDown, ChevronUp, Play, Pause, ExternalLink, ShieldCheck, Activity, GripVertical, RotateCcw } from 'lucide-react';
 import {
   STRATEGY_EA_CATALOG,
   DirectionalMagic,
@@ -7,6 +7,12 @@ import {
 } from '../services/directionalRobotService';
 
 const STORAGE_KEY_HUD_OPEN = 'fluxo_chart_active_eas_hud_open_v1';
+const STORAGE_KEY_HUD_POS = 'fluxo_chart_active_eas_hud_pos_v2';
+
+interface Position {
+  x: number;
+  y: number;
+}
 
 interface ActiveEAsChartHudProps {
   allStrategySnapshots: Record<DirectionalMagic, DirectionalRobotSnapshot>;
@@ -42,6 +48,81 @@ export const ActiveEAsChartHud: React.FC<ActiveEAsChartHudProps> = ({
       } catch {}
       return next;
     });
+  };
+
+  // Posicionamento livre (Draggable) persistido no navegador
+  const [position, setPosition] = useState<Position | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_HUD_POS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
+          return parsed;
+        }
+      }
+    } catch {}
+    return null;
+  });
+
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{ mouseX: number; mouseY: number; startX: number; startY: number }>({
+    mouseX: 0,
+    mouseY: 0,
+    startX: 0,
+    startY: 0,
+  });
+  const hudRef = useRef<HTMLDivElement>(null);
+
+  const handleDragStart = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    // Não inicia drag se clicou em botões de ação (exceto o handle)
+    if (target.closest('button') && !target.closest('.drag-handle')) return;
+
+    setIsDragging(true);
+    const rect = hudRef.current?.getBoundingClientRect();
+    const currentX = position ? position.x : (rect?.left ?? 44);
+    const currentY = position ? position.y : (rect?.top ?? 36);
+
+    dragStartRef.current = {
+      mouseX: e.clientX,
+      mouseY: e.clientY,
+      startX: currentX,
+      startY: currentY,
+    };
+
+    const handleMouseMove = (moveEvt: MouseEvent) => {
+      const dx = moveEvt.clientX - dragStartRef.current.mouseX;
+      const dy = moveEvt.clientY - dragStartRef.current.mouseY;
+      const nextX = Math.max(0, Math.min(window.innerWidth - 120, dragStartRef.current.startX + dx));
+      const nextY = Math.max(0, Math.min(window.innerHeight - 30, dragStartRef.current.startY + dy));
+      setPosition({ x: nextX, y: nextY });
+    };
+
+    const handleMouseUp = () => {
+      setIsDragging(false);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      setPosition((curr) => {
+        if (curr) {
+          try {
+            localStorage.setItem(STORAGE_KEY_HUD_POS, JSON.stringify(curr));
+          } catch {}
+        }
+        return curr;
+      });
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const resetPosition = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setPosition(null);
+    try {
+      localStorage.removeItem(STORAGE_KEY_HUD_POS);
+    } catch {}
   };
 
   // Monta a lista de todos os 14 EAs (7 Compra + 7 Venda) e filtra os ativos ou com posição aberta
@@ -94,34 +175,58 @@ export const ActiveEAsChartHud: React.FC<ActiveEAsChartHudProps> = ({
   const anyActive = activeEAs.length > 0 || Boolean(mainRobotActive);
 
   return (
-    <div className="absolute top-9 left-[44px] z-30 select-none pointer-events-auto max-w-[310px] sm:max-w-[340px]">
-      {/* Barra/Cabeçalho Recolhível */}
+    <div
+      ref={hudRef}
+      style={
+        position
+          ? { position: 'fixed', left: `${position.x}px`, top: `${position.y}px`, zIndex: 45 }
+          : { position: 'absolute', top: '2px', left: '44px', zIndex: 30 }
+      }
+      className={`select-none pointer-events-auto transition-shadow ${
+        isDragging ? 'opacity-90 shadow-2xl scale-[1.02]' : ''
+      } ${isOpen ? 'w-[280px]' : 'w-auto'}`}
+    >
+      {/* Barra/Cabeçalho Recolhível e Arrastável Livremente */}
       <div
-        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border backdrop-blur-md shadow-xl transition-all ${
+        onMouseDown={handleDragStart}
+        className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-md border backdrop-blur-md shadow-lg transition-all ${
+          isDragging ? 'cursor-grabbing border-indigo-400' : 'cursor-grab'
+        } ${
           anyActive
             ? 'bg-slate-950/92 border-emerald-500/40 text-slate-100'
             : 'bg-slate-950/88 border-slate-800/90 text-slate-300'
         }`}
+        title="Clique e arraste para posicionar livremente na tela. Clique para expandir/recolher."
       >
+        {/* Handle de arrasto */}
+        <button
+          type="button"
+          className="drag-handle p-0.5 text-slate-500 hover:text-slate-300 cursor-grab active:cursor-grabbing shrink-0"
+          title="Arrastar para posicionar livremente"
+          tabIndex={-1}
+        >
+          <GripVertical className="w-3 h-3" />
+        </button>
+
         <button
           type="button"
           onClick={toggleOpen}
-          className="flex items-center gap-2 text-left cursor-pointer flex-1 min-w-0"
+          className="flex items-center gap-1.5 text-left cursor-pointer flex-1 min-w-0"
           title={isOpen ? 'Recolher janela de EAs ativos no gráfico' : 'Expandir janela de EAs ativos no gráfico'}
         >
           <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              anyActive ? 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse' : 'bg-slate-600'
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              anyActive ? 'bg-emerald-400 shadow-[0_0_6px_#34d399] animate-pulse' : 'bg-slate-600'
             }`}
           />
-          <Bot className={`w-3.5 h-3.5 shrink-0 ${anyActive ? 'text-indigo-400' : 'text-slate-500'}`} />
-          <span className="text-[11px] font-bold tracking-tight truncate">
+          <Bot className={`w-3 h-3 shrink-0 ${anyActive ? 'text-indigo-400' : 'text-slate-500'}`} />
+          <span className="text-[10px] font-bold tracking-tight truncate">
             EAs no Gráfico
           </span>
 
           {/* Contador de EAs ativos */}
           <span
-            className={`text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+            className={`text-[8.5px] font-mono font-bold px-1 py-0.2 rounded border shrink-0 ${
               activeEAs.length > 0
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                 : 'bg-slate-900 text-slate-400 border-slate-800'
@@ -132,20 +237,30 @@ export const ActiveEAsChartHud: React.FC<ActiveEAsChartHudProps> = ({
 
           {/* Contador de posições abertas se houver */}
           {(totalBuyOpen > 0 || totalSellOpen > 0) && (
-            <span className="text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 shrink-0">
+            <span className="text-[8.5px] font-mono font-bold px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 shrink-0">
               {totalBuyOpen}C/{totalSellOpen}V
             </span>
           )}
         </button>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
+          {position && (
+            <button
+              type="button"
+              onClick={resetPosition}
+              title="Resetar posição padrão"
+              className="p-1 rounded text-slate-500 hover:text-amber-300 hover:bg-slate-800/80 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-2.5 h-2.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenEAsTab}
             title="Abrir aba Hedge EAs para configurar todas as estratégias"
             className="p-1 rounded text-indigo-400 hover:text-indigo-200 hover:bg-indigo-950/60 transition-colors cursor-pointer"
           >
-            <ExternalLink className="w-3 h-3" />
+            <ExternalLink className="w-2.5 h-2.5" />
           </button>
           <button
             type="button"
@@ -153,7 +268,7 @@ export const ActiveEAsChartHud: React.FC<ActiveEAsChartHudProps> = ({
             title={isOpen ? 'Recolher painel' : 'Expandir painel'}
             className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 transition-colors cursor-pointer"
           >
-            {isOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            {isOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
           </button>
         </div>
       </div>

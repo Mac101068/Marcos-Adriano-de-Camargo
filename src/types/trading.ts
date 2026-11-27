@@ -1,4 +1,5 @@
 import type { AssetId } from '../assets/assetRegistry';
+export type { AssetId };
 
 export type DirectionLock = 'BOTH' | 'BUY_ONLY' | 'SELL_ONLY';
 export type RobotRole = 'MAIN' | 'BUY_ROBOT' | 'SELL_ROBOT';
@@ -136,6 +137,8 @@ export interface TradeOrder {
   exitReason?: 'TAKE_PROFIT' | 'STOP_LOSS' | 'BREAKEVEN' | 'TRAILING_STOP' | 'MANUAL' | 'EXPIRED_PULLBACK' | 'FLIP_REVERSAL' | 'DAY_CLOSE' | 'FINANCIAL_LOCK' | 'OPPOSITE_ROBOT_SIGNAL';
   source?: 'ROBOT_EA' | 'MANUAL' | 'MT5_LIVE';
   magicNumber?: number;
+  session_type?: 'DEMO' | 'REPLAY' | 'REAL';
+  is_replay?: boolean;
   contracts: number;
   remainingContracts?: number; // Contratos restantes após saída parcial
   partialExecuted?: boolean; // Se a parcial já foi executada
@@ -391,18 +394,24 @@ export interface ShadowRobotConfig {
   scaleR: ShadowScaleR;
 }
 
+export type AssetKey = 'WIN' | 'WDO' | 'BIT';
+
 export interface ConfigPreset {
   id: string;
   name: string;
   description: string;
   badge: string;
   isCustom?: boolean;
+  targetAsset: AssetKey;
   config: AutomationConfig;
 }
 
 export interface MT5Deal {
   ticket: number;
   order: number;
+  position_id?: number;
+  session_type?: 'DEMO' | 'REPLAY' | 'REAL';
+  is_replay?: boolean;
   time: number;
   timeStr: string;
   symbol: string;
@@ -418,6 +427,8 @@ export interface MT5Deal {
 
 export interface MT5Position {
   ticket: number;
+  session_type?: 'DEMO' | 'REPLAY' | 'REAL';
+  is_replay?: boolean;
   time: number;
   timeStr: string;
   symbol: string;
@@ -434,6 +445,8 @@ export interface MT5Position {
 
 export interface MT5ConnectionState {
   status: 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
+  session_type?: 'DEMO' | 'REPLAY' | 'REAL';
+  is_replay?: boolean;
   pingMs?: number;
   accountLogin?: number;
   brokerCompany?: string;
