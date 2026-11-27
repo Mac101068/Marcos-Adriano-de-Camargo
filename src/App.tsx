@@ -221,7 +221,7 @@ import { TechnicalEvaluationView } from './components/TechnicalEvaluationView';
 import { AlertChip } from './components/AlertChip';
 import { ActiveEAsChartHud } from './components/ActiveEAsChartHud';
 import { AssetStrategyPanel } from './components/AssetStrategyPanel';
-import { loadStoredAssetStrategies, saveStoredAssetStrategies, AssetStrategyState } from './types/assetStrategies';
+import { loadStoredAssetStrategies, saveStoredAssetStrategies, AssetStrategyState, StrategyCustomParams } from './types/assetStrategies';
 
 import { StrategyLibraryService, mergeConfig, splitStrategyPatch } from './services/strategyLibraryService';
 
@@ -896,6 +896,24 @@ export default function App() {
       const k = toAssetKey(asset.id);
       const list = prev[k] || [];
       const nextList = list.map((s) => (s.id === strategyId ? { ...s, pnl: 0, trades: 0 } : s));
+      return { ...prev, [k]: nextList };
+    });
+  }, [asset.id]);
+
+  const handleResetAllStrategiesPnl = useCallback(() => {
+    setAssetStrategies((prev) => {
+      const k = toAssetKey(asset.id);
+      const list = prev[k] || [];
+      const nextList = list.map((s) => ({ ...s, pnl: 0, trades: 0 }));
+      return { ...prev, [k]: nextList };
+    });
+  }, [asset.id]);
+
+  const handleUpdateStrategyParams = useCallback((strategyId: string, params: StrategyCustomParams) => {
+    setAssetStrategies((prev) => {
+      const k = toAssetKey(asset.id);
+      const list = prev[k] || [];
+      const nextList = list.map((s) => (s.id === strategyId ? { ...s, customParams: { ...(s.customParams || {}), ...params } } : s));
       return { ...prev, [k]: nextList };
     });
   }, [asset.id]);
@@ -7115,6 +7133,81 @@ export default function App() {
 
   };
 
+  const handleCloseStrategyPositions = (strategyId: string, magic: number) => {
+    const curSym = config.symbol || (asset.activeContract || asset.primarySymbol);
+    const curP = currentPriceRef.current || currentPrice;
+
+    // 1. Fecha ordens locais do magic no livro
+    setOrders((prev) => {
+      const updated = prev.map((o) => {
+        if ((o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT') || !isOrderForAsset(o, asset)) return o;
+        if (Number(o.magicNumber) !== magic) return o;
+
+        const activeCtros = o.remainingContracts || o.contracts;
+        const safePrice = isPriceSaneForAsset(curP, asset) ? curP : (isPriceSaneForAsset(o.entryPrice, asset) ? o.entryPrice : asset.basePrice);
+        const pts = isPriceSaneForAsset(o.entryPrice, asset) ? (o.type === 'BUY' ? safePrice - o.entryPrice : o.entryPrice - safePrice) : 0;
+        const fin = pointsToBRL(pts, activeCtros, asset) + (o.partialFinancial || 0);
+
+        const closeEvt = OrderAuditService.createEvent(
+          'MANUAL_CLOSED',
+          `Zerar Estratégia #${magic}`,
+          `Posição da estratégia #${magic} zerada a mercado a ${curP} pts. Resultado: R$ ${fin.toFixed(2)}.`,
+          curP,
+          activeCtros
+        );
+
+        return {
+          ...o,
+          status: 'CLOSED_MANUAL' as const,
+          exitPrice: curP,
+          exitTimestamp: Date.now(),
+          exitTimeStr: new Date().toTimeString().split(' ')[0],
+          exitReason: 'MANUAL' as const,
+          pointsResult: pts,
+          financialResult: fin,
+          auditTrail: o.auditTrail ? [...o.auditTrail, closeEvt] : [closeEvt],
+        };
+      });
+      try {
+        OrderAuditService.saveIntradayOrders(updated, asset.id);
+      } catch { }
+      return updated;
+    });
+
+    // 2. Se for robô direcional com o magic correspondente, reseta o robô
+    if (allDirectionalRobotsRef.current && allDirectionalRobotsRef.current[magic]) {
+      const r = allDirectionalRobotsRef.current[magic];
+      r.closeAllPositions?.(curP, 'MANUAL');
+      r.resetBook();
+      syncDirectionalSnapshots();
+    }
+
+    // 3. Envia zeragem específica do magic ao MT5
+    if (mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({
+        action: 'CLOSE_POSITIONS',
+        symbol: curSym,
+        assetId: asset.id,
+        robotMagic: magic,
+        magic: magic,
+        type: 'ALL',
+      }));
+    }
+
+    setLatestToast({
+      id: `close-strat-${Date.now()}`,
+      type: 'SELL',
+      title: `ESTRATÉGIA #${magic} ZERADA`,
+      chartOnly: true,
+      description: `Posições e ordens da estratégia #${magic} encerradas no mercado.`,
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleCloseAllStrategiesPositions = () => {
+    handleClosePositions(); // Zerar tudo do ativo corrente
+  };
+
 
 
   // Persistência contínua do livro de auditoria intraday
@@ -10771,6 +10864,10 @@ ${
                   onToggleActive={handleToggleStrategyActive}
                   onToggleHedge={handleToggleStrategyHedge}
                   onResetPnl={handleResetStrategyPnl}
+                  onResetAllPnl={handleResetAllStrategiesPnl}
+                  onCloseStrategyPositions={handleCloseStrategyPositions}
+                  onCloseAllStrategiesPositions={handleCloseAllStrategiesPositions}
+                  onUpdateParams={handleUpdateStrategyParams}
                 />
                 <ActiveEAsChartHud
                   allStrategySnapshots={allStrategySnapshots}
