@@ -582,48 +582,129 @@ STOP_LOSS_POINTS = 50
 TAKE_PROFIT_POINTS = 100
 BREAKEVEN_OFFSET_POINTS = 5
 
-# Valores VIGENTES na avaliação do sinal. É o que check_convergence lê.
-EVAL_CONFIG = {
-    "strategy_mode": STRATEGY_MODE,
-    "adaptive": ADAPTIVE_THRESHOLD_ENABLED,
-    "time_based_regime_enabled": True,
-    "regime_lookback": REGIME_LOOKBACK_BOXES,
-    "percentile": 0.7,
-    "floor_multiple": 1.6,
-    "flow_divergence_min": 0.4,
-    "anti_absorption_enabled": True,
-    "pyramid_static_floor": PYRAMID_STATIC_FLOOR,
-    "consolidation_enabled": CONSOLIDATION_FILTER_ENABLED,
-    "consolidation_lookback": CONSOLIDATION_LOOKBACK_BOXES,
-    "consolidation_er_max": CONSOLIDATION_ER_MAX,
-    "exhaustion_enabled": EXHAUSTION_FILTER_ENABLED,
-    "exhaustion_ratio": EXHAUSTION_DELTA_RATIO,
-    # Filtro de tendência do fluxo (cor do painel FLUXO): em CVD subindo só BUY, caindo só SELL.
-    # DESLIGADO após medição em 22 pregões (replay real): o filtro cortou +850 pts de lucro
-    # nos sinais "matados" e reduziu o PnL de +655 pts (sem filtro) para −245 pts (com filtro).
-    # A tela pode ligar pelo checkbox; o SYNC sobrescreve este padrão.
-    "flow_trend_filter": False,
-    "flow_trend_lookback": 20,
-    # Filtro Anti-Clímax: barra sinais fora da faixa de fluxo sustentável (Score 4..6),
-    # eliminando a armadilha de exaustão institucional comprovada em 22 pregões de replay real.
-    "anti_climax_filter_enabled": False,
-    "anti_climax_min_score": 4,
-    "anti_climax_max_score": 6,
-    "max_delta_ceiling": MAX_DELTA_CEILING,
-    "require_cvd_extreme": REQUIRE_CVD_EXTREME,
-    # ── Parâmetros da boleta (ordem mãe + pirâmide) — defaults, podem ser sobrescritos via SYNC ──
-    "pyramid_tp_points": PYRAMID_TP_POINTS,
-    "pyramid_sl_points": PYRAMID_SL_POINTS,
-    "pyramid_contracts": PYRAMID_CONTRACTS,
-    "main_contracts": MAIN_CONTRACTS,
-    "hold_main_until_flip": HOLD_MAIN_UNTIL_FLIP,
-    "close_all_on_flip": CLOSE_ALL_ON_FLIP,
-    "main_breakeven_on_pyr_tp": MAIN_BREAKEVEN_ON_PYR_TP,
-    "pyramid_entry_market_on_close": PYRAMID_ENTRY_TYPE == "MARKET_ON_CLOSE",
-    "sl_points": STOP_LOSS_POINTS,
-    "tp_points": TAKE_PROFIT_POINTS,
-    "breakeven_offset_points": BREAKEVEN_OFFSET_POINTS,
+def resolve_asset_key(symbol_or_key: str = None) -> str:
+    s = (symbol_or_key or "").upper()
+    if "WDO" in s or "DOL" in s:
+        return "WDO"
+    if "BIT" in s or "BTC" in s:
+        return "BIT"
+    return "WIN"
+
+# Dicionários de avaliação individualizados por família de ativo (WIN, WDO, BIT)
+EVAL_CONFIGS = {
+    "WIN": {
+        "strategy_mode": STRATEGY_MODE,
+        "adaptive": ADAPTIVE_THRESHOLD_ENABLED,
+        "time_based_regime_enabled": True,
+        "regime_lookback": REGIME_LOOKBACK_BOXES,
+        "percentile": 0.7,
+        "floor_multiple": 1.6,
+        "flow_divergence_min": 0.4,
+        "anti_absorption_enabled": True,
+        "pyramid_static_floor": PYRAMID_STATIC_FLOOR,
+        "consolidation_enabled": CONSOLIDATION_FILTER_ENABLED,
+        "consolidation_lookback": CONSOLIDATION_LOOKBACK_BOXES,
+        "consolidation_er_max": CONSOLIDATION_ER_MAX,
+        "exhaustion_enabled": EXHAUSTION_FILTER_ENABLED,
+        "exhaustion_ratio": EXHAUSTION_DELTA_RATIO,
+        "flow_trend_filter": False,
+        "flow_trend_lookback": 20,
+        "anti_climax_filter_enabled": False,
+        "anti_climax_min_score": 4,
+        "anti_climax_max_score": 6,
+        "max_delta_ceiling": MAX_DELTA_CEILING,
+        "require_cvd_extreme": REQUIRE_CVD_EXTREME,
+        "pyramid_tp_points": PYRAMID_TP_POINTS,
+        "pyramid_sl_points": PYRAMID_SL_POINTS,
+        "pyramid_contracts": PYRAMID_CONTRACTS,
+        "main_contracts": MAIN_CONTRACTS,
+        "hold_main_until_flip": HOLD_MAIN_UNTIL_FLIP,
+        "close_all_on_flip": CLOSE_ALL_ON_FLIP,
+        "main_breakeven_on_pyr_tp": MAIN_BREAKEVEN_ON_PYR_TP,
+        "pyramid_entry_market_on_close": PYRAMID_ENTRY_TYPE == "MARKET_ON_CLOSE",
+        "sl_points": STOP_LOSS_POINTS,
+        "tp_points": TAKE_PROFIT_POINTS,
+        "breakeven_offset_points": BREAKEVEN_OFFSET_POINTS,
+    },
+    "WDO": {
+        "strategy_mode": "PULLBACK_RETEST",
+        "adaptive": ADAPTIVE_THRESHOLD_ENABLED,
+        "time_based_regime_enabled": True,
+        "regime_lookback": REGIME_LOOKBACK_BOXES,
+        "percentile": 0.7,
+        "floor_multiple": 1.6,
+        "flow_divergence_min": 0.5,
+        "anti_absorption_enabled": True,
+        "pyramid_static_floor": 15,
+        "consolidation_enabled": CONSOLIDATION_FILTER_ENABLED,
+        "consolidation_lookback": CONSOLIDATION_LOOKBACK_BOXES,
+        "consolidation_er_max": CONSOLIDATION_ER_MAX,
+        "exhaustion_enabled": EXHAUSTION_FILTER_ENABLED,
+        "exhaustion_ratio": EXHAUSTION_DELTA_RATIO,
+        "flow_trend_filter": False,
+        "flow_trend_lookback": 20,
+        "anti_climax_filter_enabled": True,
+        "anti_climax_min_score": 4,
+        "anti_climax_max_score": 6,
+        "max_delta_ceiling": 500,
+        "require_cvd_extreme": REQUIRE_CVD_EXTREME,
+        "pyramid_tp_points": 2.5,
+        "pyramid_sl_points": 0,
+        "pyramid_contracts": 1,
+        "main_contracts": 1,
+        "hold_main_until_flip": HOLD_MAIN_UNTIL_FLIP,
+        "close_all_on_flip": CLOSE_ALL_ON_FLIP,
+        "main_breakeven_on_pyr_tp": MAIN_BREAKEVEN_ON_PYR_TP,
+        "pyramid_entry_market_on_close": False,
+        "sl_points": 2.5,
+        "tp_points": 5.0,
+        "breakeven_offset_points": 0.5,
+    },
+    "BIT": {
+        "strategy_mode": STRATEGY_MODE,
+        "adaptive": ADAPTIVE_THRESHOLD_ENABLED,
+        "time_based_regime_enabled": True,
+        "regime_lookback": REGIME_LOOKBACK_BOXES,
+        "percentile": 0.7,
+        "floor_multiple": 1.6,
+        "flow_divergence_min": 0.4,
+        "anti_absorption_enabled": True,
+        "pyramid_static_floor": 50,
+        "consolidation_enabled": CONSOLIDATION_FILTER_ENABLED,
+        "consolidation_lookback": CONSOLIDATION_LOOKBACK_BOXES,
+        "consolidation_er_max": CONSOLIDATION_ER_MAX,
+        "exhaustion_enabled": EXHAUSTION_FILTER_ENABLED,
+        "exhaustion_ratio": EXHAUSTION_DELTA_RATIO,
+        "flow_trend_filter": False,
+        "flow_trend_lookback": 20,
+        "anti_climax_filter_enabled": False,
+        "anti_climax_min_score": 4,
+        "anti_climax_max_score": 6,
+        "max_delta_ceiling": 5000,
+        "require_cvd_extreme": REQUIRE_CVD_EXTREME,
+        "pyramid_tp_points": 200,
+        "pyramid_sl_points": 0,
+        "pyramid_contracts": 1,
+        "main_contracts": 1,
+        "hold_main_until_flip": HOLD_MAIN_UNTIL_FLIP,
+        "close_all_on_flip": CLOSE_ALL_ON_FLIP,
+        "main_breakeven_on_pyr_tp": MAIN_BREAKEVEN_ON_PYR_TP,
+        "pyramid_entry_market_on_close": PYRAMID_ENTRY_TYPE == "MARKET_ON_CLOSE",
+        "sl_points": 200,
+        "tp_points": 400,
+        "breakeven_offset_points": 20,
+    },
 }
+
+# Valores VIGENTES na avaliação do sinal. É o que check_convergence lê por padrão.
+EVAL_CONFIG = EVAL_CONFIGS["WIN"]
+
+def get_eval_config(symbol_or_key: str = None) -> dict:
+    """Retorna o dicionário de avaliação específico da família do ativo."""
+    if not symbol_or_key:
+        return EVAL_CONFIG
+    k = resolve_asset_key(symbol_or_key)
+    return EVAL_CONFIGS.get(k, EVAL_CONFIG)
 
 
 
@@ -1836,7 +1917,7 @@ class RenkoFlowEngine:
         """
         delta = box["delta"]
         direction = box["direction"]
-        cfg = EVAL_CONFIG
+        cfg = get_eval_config(self.symbol)
         # boxes fechados ANTES deste: o process_tick anexa o box atual antes de julgar
         previous_boxes = self.boxes[:-1] if (self.boxes and self.boxes[-1] is box) else list(self.boxes)
         adaptive = bool(cfg["adaptive"])
@@ -2317,10 +2398,10 @@ class MT5OrderManager:
 
         res = mt5.order_send(request)
 
-        if res.retcode != mt5.TRADE_RETCODE_DONE:
-
-            print(f"[ERRO MT5 PENDENTE] RetCode={res.retcode}, Desc={res.comment}")
-
+        if not res or res.retcode != mt5.TRADE_RETCODE_DONE:
+            ret_c = getattr(res, "retcode", None)
+            ret_desc = getattr(res, "comment", "sem resposta")
+            print(f"[ERRO MT5 PENDENTE] RetCode={ret_c}, Desc={ret_desc}")
             return False, 0, limit_price
 
 
@@ -2447,10 +2528,10 @@ class MT5OrderManager:
 
         res = mt5.order_send(request)
 
-        if res.retcode != mt5.TRADE_RETCODE_DONE:
-
-            print(f"[ERRO MT5 LIMIT PIRÂMIDE] RetCode={res.retcode}, Desc={res.comment}")
-
+        if not res or res.retcode != mt5.TRADE_RETCODE_DONE:
+            ret_c = getattr(res, "retcode", None)
+            ret_desc = getattr(res, "comment", "sem resposta")
+            print(f"[ERRO MT5 LIMIT PIRÂMIDE] RetCode={ret_c}, Desc={ret_desc}")
             return False, 0, limit_price
 
 
@@ -2535,15 +2616,15 @@ class MT5OrderManager:
         }
 
         res = mt5.order_send(request)
+        is_done = bool(res and res.retcode == mt5.TRADE_RETCODE_DONE)
+        ret_code = getattr(res, "retcode", None)
+        ret_comment = getattr(res, "comment", "sem resposta")
 
-        if res.retcode == mt5.TRADE_RETCODE_DONE:
-
+        if is_done:
             print(f"⏳ [WEB LIMIT] {signal} {use_volume} ctro(s) posicionada em {limit_price:.1f} | Ticket #{res.order}")
-
             return True, res.order
 
-        print(f"[ERRO MT5 WEB LIMIT] RetCode={res.retcode}, Desc={res.comment}")
-
+        print(f"[ERRO MT5 WEB LIMIT] RetCode={ret_code}, Desc={ret_comment}")
         return False, 0
 
 
@@ -2855,14 +2936,18 @@ class MT5OrderManager:
 
         # FALLBACK SEGURO PARA B3 (XP): se a corretora rejeitar deal a mercado com 10016 (Invalid stops),
         # envia a mercado com SL/TP zerados e aplica os stops imediatamente via TRADE_ACTION_SLTP
-        if res.retcode == 10016 and (sl_price > 0 or tp_price > 0):
+        if res and res.retcode == 10016 and (sl_price > 0 or tp_price > 0):
             print(f"⚠️ [STOPS REJEITADOS NA ENTRADA [{self.symbol}]] RetCode=10016 (Invalid stops). Tentando entrada limpa e posicionamento posterior via TRADE_ACTION_SLTP...", flush=True)
             req_clean = dict(request)
             req_clean["sl"] = 0.0
             req_clean["tp"] = 0.0
             res = mt5.order_send(req_clean)
 
-        if res.retcode == mt5.TRADE_RETCODE_DONE:
+        is_done = bool(res and res.retcode == mt5.TRADE_RETCODE_DONE)
+        ret_code = getattr(res, "retcode", None)
+        ret_comment = getattr(res, "comment", "")
+
+        if is_done:
             exec_p = getattr(res, "price", entry_price) or entry_price
             print(f"✅ ORDEM EXECUTADA: {self.symbol} {order_type} {use_volume} ctros @ {exec_p} | Ticket #{res.order}", flush=True)
 
@@ -2876,9 +2961,9 @@ class MT5OrderManager:
                               res=res, open_price=exec_p)
             return True, res.order
         else:
-            print(f"❌ [ERRO MT5 [{self.symbol}]] RetCode={res.retcode}, Desc={res.comment} | Request: {request}", flush=True)
+            print(f"❌ [ERRO MT5 [{self.symbol}]] RetCode={ret_code}, Desc={ret_comment} | Request: {request}", flush=True)
             self._audit_ordem(acao, order_type, use_volume, preco_box, entry_price, None, None,
-                              getattr(res, "retcode", None), False, f"REJEITADO_CORRETORA | {getattr(res, 'comment', '')}",
+                              ret_code, False, f"REJEITADO_CORRETORA | {ret_comment}",
                               box_index, sl_val, tp_val, magic=magic if magic is not None else self.magic_number,
                               res=res)
             return False, 0
@@ -2907,19 +2992,20 @@ class MT5OrderManager:
             active_positions = []
 
         spec = get_asset_spec(self.symbol)
+        cfg = get_eval_config(self.symbol)
         # ── Parâmetros da boleta via SYNC (tela) têm prioridade sobre o spec do ativo ──
-        base_vol = float(EVAL_CONFIG.get("main_contracts", spec.get("contracts", MAIN_CONTRACTS)))
-        pyr_vol = float(EVAL_CONFIG.get("pyramid_contracts", spec.get("pyramid_contracts", PYRAMID_CONTRACTS)))
-        pyr_sl = float(EVAL_CONFIG.get("pyramid_sl_points", spec.get("pyramid_sl_points", PYRAMID_SL_POINTS)))
-        pyr_tp = float(EVAL_CONFIG.get("pyramid_tp_points", spec.get("pyramid_tp_points", PYRAMID_TP_POINTS)))
-        max_pyr = int(EVAL_CONFIG.get("max_pyramids", spec.get("max_pyramids", 3)))
-        hold_main = bool(EVAL_CONFIG.get("hold_main_until_flip", HOLD_MAIN_UNTIL_FLIP))
-        close_all_flip = bool(EVAL_CONFIG.get("close_all_on_flip", CLOSE_ALL_ON_FLIP))
-        main_be_on_pyr_tp = bool(EVAL_CONFIG.get("main_breakeven_on_pyr_tp", MAIN_BREAKEVEN_ON_PYR_TP))
-        pyr_entry_market = bool(EVAL_CONFIG.get("pyramid_entry_market_on_close", PYRAMID_ENTRY_TYPE == "MARKET_ON_CLOSE"))
-        sl_pts = float(EVAL_CONFIG.get("sl_points", spec.get("sl_points", STOP_LOSS_POINTS)))
-        tp_pts = float(EVAL_CONFIG.get("tp_points", spec.get("tp_points", TAKE_PROFIT_POINTS)))
-        be_offset = float(EVAL_CONFIG.get("breakeven_offset_points", spec.get("breakeven_offset_ticks", BREAKEVEN_OFFSET_POINTS)))
+        base_vol = float(cfg.get("main_contracts", spec.get("contracts", MAIN_CONTRACTS)))
+        pyr_vol = float(cfg.get("pyramid_contracts", spec.get("pyramid_contracts", PYRAMID_CONTRACTS)))
+        pyr_sl = float(cfg.get("pyramid_sl_points", spec.get("pyramid_sl_points", PYRAMID_SL_POINTS)))
+        pyr_tp = float(cfg.get("pyramid_tp_points", spec.get("pyramid_tp_points", PYRAMID_TP_POINTS)))
+        max_pyr = int(cfg.get("max_pyramids", spec.get("max_pyramids", 3)))
+        hold_main = bool(cfg.get("hold_main_until_flip", HOLD_MAIN_UNTIL_FLIP))
+        close_all_flip = bool(cfg.get("close_all_on_flip", CLOSE_ALL_ON_FLIP))
+        main_be_on_pyr_tp = bool(cfg.get("main_breakeven_on_pyr_tp", MAIN_BREAKEVEN_ON_PYR_TP))
+        pyr_entry_market = bool(cfg.get("pyramid_entry_market_on_close", PYRAMID_ENTRY_TYPE == "MARKET_ON_CLOSE"))
+        sl_pts = float(cfg.get("sl_points", spec.get("sl_points", STOP_LOSS_POINTS)))
+        tp_pts = float(cfg.get("tp_points", spec.get("tp_points", TAKE_PROFIT_POINTS)))
+        be_offset = float(cfg.get("breakeven_offset_points", spec.get("breakeven_offset_ticks", BREAKEVEN_OFFSET_POINTS)))
 
         # Dimensionamento Dinâmico de Lotes por Score de Convicção Institucional (Item 4)
         flow_score = box.get("flow_score", 5) if isinstance(box, dict) else 5
@@ -3622,21 +3708,27 @@ def get_or_create_engine(sym):
     ENGINES[sym] = eng
     return eng
 
-def apply_ea_config(payload):
+def apply_ea_config(payload, asset_key=None):
     """Aplica na ponte a config de avaliação que está ligada na tela (SYNC_EA_CONFIG).
 
     Muda apenas o JULGAMENTO do sinal — nenhum campo daqui dispara ordem. O que não vier no
     payload mantém o valor anterior, para um app mais antigo não zerar os filtros por
-    acidente ao conectar.
+    acidente ao conectar. Suporta asset_key ('WIN', 'WDO', 'BIT') com isolamento estrito.
     """
+    sym = str(payload.get("symbol") or SYMBOL or "").upper()
+    ak = asset_key or payload.get("assetKey") or resolve_asset_key(sym)
+    target_cfg = EVAL_CONFIGS.get(ak, EVAL_CONFIG)
+
     changed = []
 
     def _bool(key, target):
         if key in payload:
             val = bool(payload[key])
-            if EVAL_CONFIG[target] != val:
-                EVAL_CONFIG[target] = val
+            if target_cfg.get(target) != val:
+                target_cfg[target] = val
                 changed.append(f"{target}={val}")
+            if target_cfg is not EVAL_CONFIG and (ak == resolve_asset_key(SYMBOL) or ak == "WIN"):
+                EVAL_CONFIG[target] = val
 
     def _num(key, target, cast):
         if key in payload and payload[key] is not None:
@@ -3644,15 +3736,19 @@ def apply_ea_config(payload):
                 val = cast(payload[key])
             except (TypeError, ValueError):
                 return
-            if val != EVAL_CONFIG[target]:
-                EVAL_CONFIG[target] = val
+            if target_cfg.get(target) != val:
+                target_cfg[target] = val
                 changed.append(f"{target}={val}")
+            if target_cfg is not EVAL_CONFIG and (ak == resolve_asset_key(SYMBOL) or ak == "WIN"):
+                EVAL_CONFIG[target] = val
 
     if payload.get("strategyMode"):
         mode = str(payload["strategyMode"])
-        if mode != EVAL_CONFIG["strategy_mode"]:
-            EVAL_CONFIG["strategy_mode"] = mode
+        if mode != target_cfg.get("strategy_mode"):
+            target_cfg["strategy_mode"] = mode
             changed.append(f"strategy_mode={mode}")
+        if target_cfg is not EVAL_CONFIG and (ak == resolve_asset_key(SYMBOL) or ak == "WIN"):
+            EVAL_CONFIG["strategy_mode"] = mode
 
     _bool("adaptiveThresholdEnabled", "adaptive")
     _bool("timeBasedRegimeEnabled", "time_based_regime_enabled")
@@ -3685,11 +3781,9 @@ def apply_ea_config(payload):
     _num("takeProfitPoints", "tp_points", float)
     _num("breakevenOffsetPoints", "breakeven_offset_points", float)
 
-    sym = str(payload.get("symbol") or SYMBOL or "").upper()
-
     # Propaga o lookback de boxes para todos os motores de regime ativos
-    if "regime_lookback" in EVAL_CONFIG:
-        new_lb = EVAL_CONFIG["regime_lookback"]
+    if "regime_lookback" in target_cfg:
+        new_lb = target_cfg["regime_lookback"]
         for eng in ENGINES.values():
             if hasattr(eng, "regime_meter") and hasattr(eng.regime_meter, "set_lookback"):
                 eng.regime_meter.set_lookback(new_lb)
@@ -3705,17 +3799,18 @@ def apply_ea_config(payload):
             changed.append(f"min_delta[{sym}]={eng_min}")
 
     if changed:
-        print(" 🧠 REGRAS DO SINAL SINCRONIZADAS COM A TELA: " + ", ".join(changed), flush=True)
+        print(f" 🧠 REGRAS DO SINAL SINCRONIZADAS COM A TELA [{ak}]: " + ", ".join(changed), flush=True)
 
-    # ── Propaga parâmetros da boleta para todos os order managers ──
+    # ── Propaga parâmetros da boleta para os order managers correspondentes ──
     boleta_keys = ("pyramid_tp_points", "pyramid_sl_points", "hold_main_until_flip",
                    "close_all_on_flip", "main_breakeven_on_pyr_tp",
                    "pyramid_entry_market_on_close", "sl_points", "tp_points",
                    "breakeven_offset_points")
-    boleta_cfg = {k: EVAL_CONFIG[k] for k in boleta_keys if k in EVAL_CONFIG}
+    boleta_cfg = {k: target_cfg[k] for k in boleta_keys if k in target_cfg}
     if boleta_cfg:
-        for mgr in ORDER_MANAGERS.values():
-            mgr.apply_boleta_config(boleta_cfg)
+        for msym, mgr in ORDER_MANAGERS.items():
+            if resolve_asset_key(msym) == ak:
+                mgr.apply_boleta_config(boleta_cfg)
 
     return changed
 
@@ -3737,6 +3832,21 @@ RENKO_ENGINE = None
 
 
 
+def get_session_type() -> str:
+    """Retorna o tipo de sessão corrente: 'REPLAY', 'REAL' ou 'DEMO'."""
+    if REPLAY_MODE:
+        return "REPLAY"
+    try:
+        with MT5_LOCK:
+            acc = mt5.account_info()
+            if acc:
+                if getattr(acc, "trade_mode", None) == mt5.ACCOUNT_TRADE_MODE_REAL:
+                    return "REAL"
+                return "DEMO"
+    except Exception:
+        pass
+    return "DEMO"
+
 
 def fetch_mt5_deals(limit=1000, days=30):
 
@@ -3751,6 +3861,8 @@ def fetch_mt5_deals(limit=1000, days=30):
             return []
 
         closed_deals = []
+        sess_type = get_session_type()
+        is_rep = bool(REPLAY_MODE or sess_type == "REPLAY")
 
         for d in deals:
 
@@ -3761,6 +3873,12 @@ def fetch_mt5_deals(limit=1000, days=30):
                     'ticket': int(d.ticket),
 
                     'order': int(d.order),
+
+                    'position_id': int(getattr(d, 'position_id', 0) or 0),
+
+                    'session_type': sess_type,
+
+                    'is_replay': is_rep,
 
                     'time': int(d.time) * 1000,
 
@@ -3805,12 +3923,18 @@ def fetch_mt5_positions():
             return []
 
         positions_list = []
+        sess_type = get_session_type()
+        is_rep = bool(REPLAY_MODE or sess_type == "REPLAY")
 
         for p in pos:
 
             positions_list.append({
 
                 'ticket': int(p.ticket),
+
+                'session_type': sess_type,
+
+                'is_replay': is_rep,
 
                 'time': int(p.time) * 1000,
 
@@ -3853,10 +3977,14 @@ def fetch_mt5_orders():
     if not ords:
         return []
     orders_list = []
+    sess_type = get_session_type()
+    is_rep = bool(REPLAY_MODE or sess_type == "REPLAY")
     for o in ords:
         otype = 'BUY_STOP' if o.type == mt5.ORDER_TYPE_BUY_STOP else ('SELL_STOP' if o.type == mt5.ORDER_TYPE_SELL_STOP else ('BUY_LIMIT' if o.type == mt5.ORDER_TYPE_BUY_LIMIT else 'SELL_LIMIT'))
         orders_list.append({
             'ticket': int(o.ticket),
+            'session_type': sess_type,
+            'is_replay': is_rep,
             'time': int(getattr(o, 'time_setup', 0)) * 1000,
             'symbol': str(o.symbol),
             'type': otype,
@@ -3897,7 +4025,7 @@ def fetch_mt5_day_stats(symbol=None):
     now = datetime.now()
     start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
     with MT5_LOCK:
-        deals = mt5.history_deals_get(start_of_day, now) or []
+        deals = mt5.history_deals_get(start_of_day, now + timedelta(days=1)) or []
 
     def _calc(sym_prefix=None):
         buy_vol = 0.0
@@ -3920,7 +4048,11 @@ def fetch_mt5_day_stats(symbol=None):
                 else:
                     realized_neg += pnl
                 closed_cnt += 1
+        sess_type = get_session_type()
+        is_rep = bool(REPLAY_MODE or sess_type == "REPLAY")
         return {
+            "session_type": sess_type,
+            "is_replay": is_rep,
             "buyContractsToday": buy_vol,
             "sellContractsToday": sell_vol,
             "totalContractsToday": buy_vol + sell_vol,
@@ -4038,6 +4170,8 @@ async def send_account_info(websocket):
             "broker": acc.company if acc else "MetaTrader 5",
             "server": acc.server if acc else "",
             "tradeMode": acc.trade_mode if acc else -1,
+            "session_type": get_session_type(),
+            "is_replay": bool(REPLAY_MODE or get_session_type() == "REPLAY"),
 
             "balance": acc.balance if acc else 0.0,
 
@@ -4469,8 +4603,11 @@ async def ws_handler(websocket):
                 # passa a julgar com aqueles números, sem reiniciar nada. Julga, não manda ordem.
                 if REQUIRE_AUTH and not state["authenticated"]:
                     continue
-                apply_ea_config(data.get("config") or data)
-                await send_json(websocket, {"type": "EA_CONFIG_RESULT", "data": dict(EVAL_CONFIG)})
+                cfg_data = data.get("config") or data
+                asset_k = str(data.get("assetKey") or cfg_data.get("assetKey") or resolve_asset_key(cfg_data.get("symbol") or SYMBOL))
+                apply_ea_config(cfg_data, asset_key=asset_k)
+                res_cfg = get_eval_config(asset_k)
+                await send_json(websocket, {"type": "EA_CONFIG_RESULT", "assetKey": asset_k, "data": dict(res_cfg)})
                 continue
 
             if action == "GET_BACKFILL":
@@ -4508,6 +4645,12 @@ async def ws_handler(websocket):
                 eng.box_points = BOX_POINTS
                 eng.tick_size = ASSET_TICK_SIZE
                 RENKO_ENGINE = eng
+
+                # Sincroniza o EVAL_CONFIG para a família do ativo selecionado
+                sel_ak = resolve_asset_key(SYMBOL)
+                if sel_ak in EVAL_CONFIGS:
+                    for k_item, v_item in EVAL_CONFIGS[sel_ak].items():
+                        EVAL_CONFIG[k_item] = v_item
 
                 with MT5_LOCK:
                     mt5.symbol_select(SYMBOL, True)
@@ -5717,11 +5860,21 @@ async def mt5_equity_broadcaster_loop():
 
             day_stats_pack = await asyncio.to_thread(fetch_mt5_day_stats, SYMBOL)
 
+            deals = await asyncio.to_thread(fetch_mt5_deals)
+
             await broadcast_to_web({
 
                 "type": "MT5_EQUITY_UPDATE",
 
                 "data": {
+
+                    "accountLogin": acc.login,
+
+                    "brokerCompany": getattr(acc, "company", "XP"),
+
+                    "session_type": get_session_type(),
+
+                    "is_replay": bool(REPLAY_MODE or get_session_type() == "REPLAY"),
 
                     "balance": acc.balance,
 
@@ -5734,6 +5887,8 @@ async def mt5_equity_broadcaster_loop():
                     "marginFree": acc.margin_free,
 
                     "positions": positions,
+
+                    "deals": deals,
 
                     "dayStats": day_stats_pack["current"],
 
