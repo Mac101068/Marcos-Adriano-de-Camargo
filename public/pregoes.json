@@ -1,80 +1,222 @@
 {
-  "generatedAt": "2026-11-09T20:00:00",
+  "generatedAt": "2026-11-26T18:49:21",
   "symbols": {
     "WINZ26": [
       {
-        "path": "historico_pregoes/WIN_20261109.csv",
-        "date": "2026-11-09",
-        "weekday": "Segunda-feira",
-        "symbol": "WINZ26",
-        "sizeMb": 0.03
-      },
-      {
-        "path": "historico_pregoes/WIN_20261106.csv",
-        "date": "2026-11-06",
-        "weekday": "Sexta-feira",
-        "symbol": "WINZ26",
-        "sizeMb": 0.03
-      },
-      {
-        "path": "historico_pregoes/WIN_20261105.csv",
-        "date": "2026-11-05",
-        "weekday": "Quinta-feira",
-        "symbol": "WINZ26",
-        "sizeMb": 0.02
-      },
-      {
-        "path": "historico_pregoes/WIN_20261104.csv",
+        "path": "data/pregoes/winz26_ticks_20261104.csv.gz",
         "date": "2026-11-04",
-        "weekday": "Quarta-feira",
+        "weekday": "Quarta",
         "symbol": "WINZ26",
-        "sizeMb": 0.02
+        "sizeMb": 7.2
       },
       {
-        "path": "historico_pregoes/WIN_20261103.csv",
+        "path": "data/pregoes/winz26_ticks_20261103.csv.gz",
         "date": "2026-11-03",
-        "weekday": "Terça-feira",
+        "weekday": "Terça",
         "symbol": "WINZ26",
-        "sizeMb": 0.02
+        "sizeMb": 10.1
       },
       {
-        "path": "historico_pregoes/WIN_20261030.csv",
+        "path": "data/pregoes/winz26_ticks_20261030.csv.gz",
         "date": "2026-10-30",
-        "weekday": "Sexta-feira",
+        "weekday": "Sexta",
         "symbol": "WINZ26",
-        "sizeMb": 0.03
+        "sizeMb": 10.3
       },
       {
-        "path": "historico_pregoes/WIN_20261029.csv",
+        "path": "data/pregoes/winz26_ticks_20261029.csv.gz",
         "date": "2026-10-29",
-        "weekday": "Quinta-feira",
+        "weekday": "Quinta",
         "symbol": "WINZ26",
-        "sizeMb": 0.02
+        "sizeMb": 10.7
       },
       {
-        "path": "historico_pregoes/WIN_20261028.csv",
+        "path": "data/pregoes/winz26_ticks_20261028.csv.gz",
         "date": "2026-10-28",
-        "weekday": "Quarta-feira",
+        "weekday": "Quarta",
         "symbol": "WINZ26",
-        "sizeMb": 0.02
+        "sizeMb": 12.3
       },
       {
-        "path": "historico_pregoes/WIN_20261027.csv",
+        "path": "data/pregoes/winz26_ticks_20261027.csv.gz",
         "date": "2026-10-27",
-        "weekday": "Terça-feira",
+        "weekday": "Terça",
         "symbol": "WINZ26",
-        "sizeMb": 0.02
+        "sizeMb": 10.9
       },
       {
-        "path": "historico_pregoes/WIN_20261026.csv",
+        "path": "data/pregoes/winz26_ticks_20261026.csv.gz",
         "date": "2026-10-26",
-        "weekday": "Segunda-feira",
+        "weekday": "Segunda",
         "symbol": "WINZ26",
-        "sizeMb": 0.02
+        "sizeMb": 12.3
+      },
+      {
+        "path": "data/pregoes/winz26_ticks_20261023.csv.gz",
+        "date": "2026-10-23",
+        "weekday": "Sexta",
+        "symbol": "WINZ26",
+        "sizeMb": 9.9
+      },
+      {
+        "path": "data/pregoes/winz26_ticks_20261022.csv.gz",
+        "date": "2026-10-22",
+        "weekday": "Quinta",
+        "symbol": "WINZ26",
+        "sizeMb": 9.3
+      },
+      {
+        "path": "data/pregoes/winz26_ticks_20261021.csv.gz",
+        "date": "2026-10-21",
+        "weekday": "Quarta",
+        "symbol": "WINZ26",
+        "sizeMb": 9.0
       }
     ],
-    "WDOZ26": [],
-    "BITX26": [],
+    "WDOZ26": [
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261104.csv.gz",
+        "date": "2026-11-04",
+        "weekday": "Quarta",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.7
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261103.csv.gz",
+        "date": "2026-11-03",
+        "weekday": "Terça",
+        "symbol": "WDOZ26",
+        "sizeMb": 1.0
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261030.csv.gz",
+        "date": "2026-10-30",
+        "weekday": "Sexta",
+        "symbol": "WDOZ26",
+        "sizeMb": 1.0
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261029.csv.gz",
+        "date": "2026-10-29",
+        "weekday": "Quinta",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.3
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261028.csv.gz",
+        "date": "2026-10-28",
+        "weekday": "Quarta",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.2
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261027.csv.gz",
+        "date": "2026-10-27",
+        "weekday": "Terça",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.2
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261026.csv.gz",
+        "date": "2026-10-26",
+        "weekday": "Segunda",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.3
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261023.csv.gz",
+        "date": "2026-10-23",
+        "weekday": "Sexta",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.1
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261022.csv.gz",
+        "date": "2026-10-22",
+        "weekday": "Quinta",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.1
+      },
+      {
+        "path": "data/pregoes/wdoz26_ticks_20261021.csv.gz",
+        "date": "2026-10-21",
+        "weekday": "Quarta",
+        "symbol": "WDOZ26",
+        "sizeMb": 0.1
+      }
+    ],
+    "BITX26": [
+      {
+        "path": "data/pregoes/bitx26_ticks_20261104.csv.gz",
+        "date": "2026-11-04",
+        "weekday": "Quarta",
+        "symbol": "BITX26",
+        "sizeMb": 0.8
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261103.csv.gz",
+        "date": "2026-11-03",
+        "weekday": "Terça",
+        "symbol": "BITX26",
+        "sizeMb": 0.7
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261030.csv.gz",
+        "date": "2026-10-30",
+        "weekday": "Sexta",
+        "symbol": "BITX26",
+        "sizeMb": 0.8
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261029.csv.gz",
+        "date": "2026-10-29",
+        "weekday": "Quinta",
+        "symbol": "BITX26",
+        "sizeMb": 0.4
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261028.csv.gz",
+        "date": "2026-10-28",
+        "weekday": "Quarta",
+        "symbol": "BITX26",
+        "sizeMb": 0.1
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261027.csv.gz",
+        "date": "2026-10-27",
+        "weekday": "Terça",
+        "symbol": "BITX26",
+        "sizeMb": 0.0
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261026.csv.gz",
+        "date": "2026-10-26",
+        "weekday": "Segunda",
+        "symbol": "BITX26",
+        "sizeMb": 0.0
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261023.csv.gz",
+        "date": "2026-10-23",
+        "weekday": "Sexta",
+        "symbol": "BITX26",
+        "sizeMb": 0.0
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261022.csv.gz",
+        "date": "2026-10-22",
+        "weekday": "Quinta",
+        "symbol": "BITX26",
+        "sizeMb": 0.0
+      },
+      {
+        "path": "data/pregoes/bitx26_ticks_20261021.csv.gz",
+        "date": "2026-10-21",
+        "weekday": "Quarta",
+        "symbol": "BITX26",
+        "sizeMb": 0.0
+      }
+    ],
     "BIT$": []
   }
 }

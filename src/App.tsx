@@ -2733,7 +2733,7 @@ export default function App() {
                 isRealMT5: isLiveExec,
               });
 
-              if (isLiveExec && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              if (!isReplaying && !isReplayingRef.current && isLiveExec && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                 const sym = config.symbol || (asset.activeContract || asset.primarySymbol);
                 wsRef.current.send(JSON.stringify({
                   action: 'ORDER_SEND',
@@ -2748,7 +2748,7 @@ export default function App() {
               }
             }
 
-            if (sigRes.closed.length > 0 && !isReplaying && mt5State.status === 'CONNECTED' && robot.executionMode === 'LIVE' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            if (sigRes.closed.length > 0 && !isReplaying && !isReplayingRef.current && mt5State.status === 'CONNECTED' && robot.executionMode === 'LIVE' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
               // A ponte lê `robotMagic` (não `magic`): sem ele o filtro some e ela zeraria TODAS as
               // posições do ativo, inclusive as dos outros EAs e a venda aberta em hedge.
               wsRef.current.send(JSON.stringify({
@@ -2910,7 +2910,7 @@ export default function App() {
 
 
 
-                if (mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                if (!isReplaying && !isReplayingRef.current && mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
 
                   wsRef.current.send(JSON.stringify({
                     action: 'CLOSE_POSITIONS',
@@ -3084,7 +3084,7 @@ export default function App() {
 
                     triggerReason: `Entrada Principal ${signalType === 'BUY' ? 'Compra' : 'Venda'} (${robotTag} — Surfe até Virada do Fluxo)`,
 
-                    isRealMT5: mt5State.status === 'CONNECTED',
+                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
 
                     auditTrail: [mainEvt],
 
@@ -3233,7 +3233,7 @@ export default function App() {
 
                     triggerReason: `Pirâmide #${pyramidLevel} ${signalType === 'BUY' ? 'Compra' : 'Venda'} ${robotTag} (+${tpPoints}p TP)`,
 
-                    isRealMT5: mt5State.status === 'CONNECTED',
+                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
 
                     auditTrail: [pyrEvt],
 
@@ -3596,7 +3596,7 @@ export default function App() {
 
                       : `${result.signalReason} [MERCADO]`,
 
-                    isRealMT5: mt5State.status === 'CONNECTED',
+                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
 
                     source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
 
@@ -3672,7 +3672,7 @@ export default function App() {
 
                       : `${result.signalReason}`,
 
-                    isRealMT5: mt5State.status === 'CONNECTED',
+                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
 
                     source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
 
@@ -5032,7 +5032,8 @@ export default function App() {
             }
 
             // Sincroniza posições reais do MetaTrader 5 diretamente na boleta e no gráfico
-            if (Array.isArray(payload.data?.positions)) {
+            // (Trava de isolamento: NUNCA injeta posições ao vivo do MT5 dentro de uma sessão de Replay!)
+            if (Array.isArray(payload.data?.positions) && !isReplaying && !isReplayingRef.current) {
               setOrders((prev) => {
                 const curActiveAsset = activeAssetRef.current;
                 const curPrice = currentPriceRef.current;
@@ -6143,8 +6144,8 @@ export default function App() {
               }
               syncDirectionalSnapshots();
 
-              // Disparo imediato da ordem para a Demo XP se o robô direcional estiver ATIVO e em modo LIVE
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              // Disparo imediato da ordem para a Demo XP se o robô direcional estiver ATIVO e em modo LIVE (e NUNCA durante replay)
+              if (!isReplaying && !isReplayingRef.current && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                 if (sigType === 'BUY' && !directionalRobots.buy.paused && directionalRobots.buy.executionMode === 'LIVE' && bRes.intent) {
                   wsRef.current.send(JSON.stringify({
                     action: 'ORDER_SEND',
@@ -6565,7 +6566,7 @@ export default function App() {
 
             : `Boleta Rápida · Pirâmide #${pyrLevel} (Alvo +${tpPts}p)`,
 
-        isRealMT5: mt5State.status === 'CONNECTED',
+        isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
 
         auditTrail: [manEvt],
 
@@ -6607,7 +6608,7 @@ export default function App() {
 
 
 
-      if (mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (!isReplaying && !isReplayingRef.current && mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
 
         wsRef.current.send(
 
@@ -6696,7 +6697,7 @@ export default function App() {
 
       triggerReason: `Disparo Manual via Terminal (${config.contracts} ctros)`,
 
-      isRealMT5: mt5State.status === 'CONNECTED',
+      isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
 
       auditTrail: [manEvt],
 
@@ -6726,9 +6727,9 @@ export default function App() {
 
 
 
-    // Se conectado ao MT5 Live, envia para execução real
+    // Se conectado ao MT5 Live e NÃO em replay, envia para execução real
 
-    if (mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+    if (!isReplaying && !isReplayingRef.current && mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
 
       wsRef.current.send(
 
@@ -7752,6 +7753,7 @@ export default function App() {
 
     // O replay derruba os gráficos e o coletor e começa um pregão DO ZERO: as ordens antigas
     // e o resultado financeiro da sessão são integralmente zerados em cada nova rodada.
+    setLastReplay(null);
     OrderAuditService.clearIntradayAudit(asset.id);
     setOrders([]);
     shadowRobotService.resetBook();
@@ -7822,8 +7824,8 @@ export default function App() {
       const rangeEng = rangeEngineRef.current;
       const timeEng = timeEngineRef.current;
 
-      const targetDate = dayKeyOverride || selectedPregaoDate || undefined;
-      const run = await resolveReplayTicks(replayTargetDays, seedForRun, targetDate);
+      const targetDayToUse = dayKeyOverride || selectedPregaoDate || undefined;
+      const run = await resolveReplayTicks(replayTargetDays, seedForRun, targetDayToUse);
       const rawTicks = run.ticks;
 
       if (!rawTicks || rawTicks.length === 0) {
@@ -7856,8 +7858,8 @@ export default function App() {
       let label = '';
       let calculatedContextEnd = 0;
 
-      if (dayKeyOverride && daysMap.has(dayKeyOverride)) {
-        const targetDayKey = dayKeyOverride;
+      if (targetDayToUse && daysMap.has(targetDayToUse)) {
+        const targetDayKey = targetDayToUse;
         const targetIdx = sortedDays.indexOf(targetDayKey);
         // Se houver dia anterior no cache, usa ele como contexto estático (D-1)
         if (targetIdx > 0) {
@@ -8228,10 +8230,11 @@ export default function App() {
         isReplayingRef.current = false;
         setIsReplaying(false);
 
-        // Fim do ensaio: a ponte volta ao estado em que estava antes do replay.
+        // Fim do ensaio: a ponte volta ao estado ao vivo e restaura o último pregão na tela.
         try {
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
             wsRef.current.send(JSON.stringify({ action: 'REPLAY_END' }));
+            wsRef.current.send(JSON.stringify({ action: 'GET_BACKFILL', symbol: chartSymbolFor(asset) }));
           }
         } catch {}
 
@@ -8347,6 +8350,8 @@ export default function App() {
       try {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ action: 'REPLAY_STOP_SYNC', senderId: tabSessionIdRef.current }));
+          wsRef.current.send(JSON.stringify({ action: 'REPLAY_END' }));
+          wsRef.current.send(JSON.stringify({ action: 'GET_BACKFILL', symbol: chartSymbolFor(asset) }));
         }
       } catch {}
       try {
@@ -9315,11 +9320,16 @@ useEffect(() => {
 
   const hedgeBook: HedgeBook = React.useMemo(() => {
     // Posições abertas no hedge só existem enquanto estiver conectado ao MT5 ou rodando replay/simulador
-    const canHaveLivePositions = mt5State.status === 'CONNECTED' || isReplaying || isSimulating;
+    const isReplayActive = isReplaying || isReplayingRef.current;
+    const canHaveLivePositions = mt5State.status === 'CONNECTED' || isReplayActive || isSimulating;
 
     const sideBook = (type: 'BUY' | 'SELL'): HedgeSideBook => {
-      const filled = canHaveLivePositions ? orders.filter((o) => o.status === 'OPEN' && o.type === type && isOrderForAsset(o, asset)) : [];
-      const pending = canHaveLivePositions ? orders.filter((o) => o.status === 'PENDING_LIMIT' && o.type === type && isOrderForAsset(o, asset)).length : 0;
+      const filled = canHaveLivePositions
+        ? orders.filter((o) => o.status === 'OPEN' && o.type === type && isOrderForAsset(o, asset))
+        : [];
+      const pending = canHaveLivePositions
+        ? orders.filter((o) => o.status === 'PENDING_LIMIT' && o.type === type && isOrderForAsset(o, asset)).length
+        : 0;
       let ctros = 0;
       let avgNum = 0;
       let livePts = 0;
@@ -9355,7 +9365,7 @@ useEffect(() => {
     // Ordens fechadas da sessão: DEVEM PERMANECER VISÍVEIS após o encerramento do replay
     // (para permitir a análise e auditoria na boleta), sendo zeradas apenas ao iniciar
     // um novo replay ou com o retorno do mercado real (MT5 conectado).
-    const isReplayOrPaper = isReplaying || isSimulating || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
+    const isReplayOrPaper = isReplayActive || isSimulating || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
 
     const closed = orders.filter(
       (o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT' && isOrderForAsset(o, asset) && (isReplayOrPaper || (o.exitTimestamp ?? 0) >= sessionStartRef.current)
@@ -9379,9 +9389,9 @@ useEffect(() => {
 
     // Quando conectado ao MetaTrader 5 SEM estar em replay:
     // os contratos e o resultado são buscados do MT5. Se houver estatísticas por ativo, usamos do ativo corrente.
-    // Se a tela contém ordens de uma sessão de replay/estudo, preserva os números locais até nova limpeza ou início real.
+    // Se a tela está em replay ativo ou contém ordens de replay, isola 100% os números locais iniciando em zero.
     const hasReplayOrders = (isReplaying || isSimulating) && orders.length > 0 && orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
-    const isRealMT5 = mt5State.status === 'CONNECTED' && !isReplaying && !isSimulating && !hasReplayOrders;
+    const isRealMT5 = mt5State.status === 'CONNECTED' && !isReplayActive && !isSimulating && !hasReplayOrders;
     const statsBySym = (mt5State as any).dayStatsBySymbol;
     const isBitAsset = asset.id.includes('BTC') || asset.id.includes('BIT') || asset.prefixes.includes('BIT');
     const assetPrefix = isBitAsset ? 'BIT' : (asset.id || 'WIN').substring(0, 3).toUpperCase();
@@ -9399,12 +9409,14 @@ useEffect(() => {
     };
     const mt5Stats = isRealMT5 ? (symStats || fallbackAssetStats) : undefined;
 
-    const buyContractsToday = Math.max(mt5Stats?.buyContractsToday || 0, localBuyContractsToday);
-    const sellContractsToday = Math.max(mt5Stats?.sellContractsToday || 0, localSellContractsToday);
-    const contractsTodayTotal = Math.max(
-      mt5Stats?.totalContractsToday || (buyContractsToday + sellContractsToday),
-      buyContractsToday + sellContractsToday
-    );
+    const buyContractsToday = isReplayActive ? localBuyContractsToday : Math.max(mt5Stats?.buyContractsToday || 0, localBuyContractsToday);
+    const sellContractsToday = isReplayActive ? localSellContractsToday : Math.max(mt5Stats?.sellContractsToday || 0, localSellContractsToday);
+    const contractsTodayTotal = isReplayActive
+      ? (localBuyContractsToday + localSellContractsToday)
+      : Math.max(
+          mt5Stats?.totalContractsToday || (buyContractsToday + sellContractsToday),
+          buyContractsToday + sellContractsToday
+        );
     const realizedProfit = mt5Stats ? mt5Stats.realizedProfit : localRealizedProfit;
     const realizedLoss = mt5Stats ? mt5Stats.realizedLoss : localRealizedLoss;
 
@@ -9439,7 +9451,7 @@ useEffect(() => {
   const bridgeEntrySentRef = useRef<number>(0);
 
   const sendEntryToBridgeOnce = (tickTimestamp: number, payload: Record<string, unknown>) => {
-    if (isReplaying) return; // NUNCA envia ordem real durante o replay!
+    if (isReplaying || isReplayingRef.current) return; // NUNCA envia ordem real durante o replay!
 
     if (mt5State.status !== 'CONNECTED' || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
