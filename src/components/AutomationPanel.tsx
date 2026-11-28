@@ -449,7 +449,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
             <span>
               Estratégia ativa:{' '}
               <strong className="text-emerald-300 font-mono">
-                {activeStrategyName || config.profileName || '10R Institucional'}
+                {activeStrategyName || config.profileName || 'Institucional'}
+              </strong>
+            </span>
+            <span className="text-slate-600 hidden sm:inline">•</span>
+            <span>
+              Tamanho do Bloco:{' '}
+              <strong className="text-amber-300 font-mono">
+                {renkoScaleLabel(config.boxPoints, asset)} ({config.boxPoints} pts)
               </strong>
             </span>
             <span className="text-slate-600 hidden sm:inline">•</span>

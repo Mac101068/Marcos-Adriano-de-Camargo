@@ -182,7 +182,9 @@ export function computeFlowConvictionScore(
 ): { totalScore: number; breakdown: FlowScoreBreakdown } {
   const delta = Math.abs(box.delta ?? 0);
   const side = direction === 'UP' ? 'BUY' : 'SELL';
-  const baseThresh = config.minDeltaThreshold ?? 150;
+  const isWdoAsset = config.assetId === 'WDO' || (box.open > 2000 && box.open < 10000);
+  const rawBaseThresh = config.minDeltaThreshold ?? 150;
+  const baseThresh = isWdoAsset && rawBaseThresh > 50 ? 15 : rawBaseThresh;
 
   // 1. Delta vs percentis do regime
   let ptsDelta = 0;
@@ -313,7 +315,9 @@ function evaluateBoxConvergenceCore(
   const FLOOR_MULTIPLE = timeRegimeOn ? timeRegime.floorMultiple : (config.adaptiveFloorMultiple ?? 1.6);
   const effectiveDivMin = timeRegimeOn ? timeRegime.flowDivergenceMin : config.flowDivergenceMin;
 
-  const baseDelta = Math.max(0, config.minDeltaThreshold ?? 0);
+  const rawBase = Math.max(0, config.minDeltaThreshold ?? 0);
+  const isWdo = config.assetId === 'WDO' || (box.open > 2000 && box.open < 10000);
+  const baseDelta = isWdo && rawBase > 50 ? 15 : rawBase;
   const limitBuy = adaptive ? meter!.getSelfCalibratedLimit('BUY', SESSION_PERCENTILE, FLOOR_MULTIPLE, baseDelta) : baseDelta;
   const limitSell = adaptive ? meter!.getSelfCalibratedLimit('SELL', SESSION_PERCENTILE, FLOOR_MULTIPLE, baseDelta) : baseDelta;
   const factorLabel = adaptive ? ` | [Fita ${timeRegime.timeStr} · ${timeRegime.phase} · P${Math.round(SESSION_PERCENTILE * 100)}]` : '';

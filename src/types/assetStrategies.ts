@@ -1,19 +1,30 @@
 import { AssetKey } from './trading';
 
+export type StrategyExecutionMode = 'SIMULADO' | 'AO_VIVO';
+
 export interface StrategyCustomParams {
+  contracts?: number;
+  boxSizeR?: number;
+  boxPoints?: number;
+  stopLossPoints?: number;
+  takeProfitPoints?: number;
+  breakevenTriggerPoints?: number;
+  breakevenOffsetPoints?: number;
+  trailingActivationPoints?: number;
+  trailingDistancePoints?: number;
   pullbackPoints?: number;
   scalpTargetPoints?: number;
   scalpStopPoints?: number;
   trendLookback?: number;
   trailingStopPoints?: number;
   maxPyramids?: number;
-  contracts?: number;
+  minDeltaThreshold?: number;
 }
 
 export interface AssetStrategyState {
   id: string;
   name: string;
-  scaleLabel: string;
+  scaleLabel?: string;
   isActive: boolean;
   isHedged: boolean;
   pnl: number;
@@ -26,8 +37,72 @@ export interface AssetStrategyState {
 export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]> = {
   WIN: [
     {
+      id: 'strat-win-mother',
+      name: 'Robô Mãe Fluxo (Principal)',
+      scaleLabel: '10R',
+      isActive: true,
+      isHedged: false,
+      pnl: 0,
+      trades: 0,
+      magic: 102030,
+      description: 'Motor Renko Principal com avanço de fluxo institucional, piramidação e trailing.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 10,
+        stopLossPoints: 100,
+        takeProfitPoints: 200,
+        breakevenTriggerPoints: 60,
+        breakevenOffsetPoints: 10,
+        trailingActivationPoints: 80,
+        trailingDistancePoints: 50,
+        maxPyramids: 3,
+      },
+    },
+    {
+      id: 'strat-win-directional-buy',
+      name: 'RoboCompra Direcional',
+      scaleLabel: '10R',
+      isActive: false,
+      isHedged: true,
+      pnl: 0,
+      trades: 0,
+      magic: 100001,
+      description: 'Especialista direcional em compras sustentadas por delta positivo e absorção.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 10,
+        stopLossPoints: 80,
+        takeProfitPoints: 150,
+        breakevenTriggerPoints: 50,
+        breakevenOffsetPoints: 10,
+        trailingActivationPoints: 70,
+        trailingDistancePoints: 40,
+      },
+    },
+    {
+      id: 'strat-win-directional-sell',
+      name: 'RoboVenda Direcional',
+      scaleLabel: '10R',
+      isActive: false,
+      isHedged: true,
+      pnl: 0,
+      trades: 0,
+      magic: 100002,
+      description: 'Especialista direcional em vendas com agressão e pressão vendedora.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 10,
+        stopLossPoints: 80,
+        takeProfitPoints: 150,
+        breakevenTriggerPoints: 50,
+        breakevenOffsetPoints: 10,
+        trailingActivationPoints: 70,
+        trailingDistancePoints: 40,
+      },
+    },
+    {
       id: 'strat-win-10r-pyramid',
-      name: '10R Pirâmide de Fluxo',
+      name: 'Pirâmide de Fluxo',
       scaleLabel: '10R',
       isActive: false,
       isHedged: false,
@@ -37,46 +112,63 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Confluência institucional de delta e agressão com avanço piramidal.',
       customParams: {
         contracts: 1,
+        boxSizeR: 10,
         maxPyramids: 3,
         scalpTargetPoints: 50,
+        stopLossPoints: 100,
+        takeProfitPoints: 200,
+        breakevenTriggerPoints: 50,
+        breakevenOffsetPoints: 10,
+        trailingActivationPoints: 60,
+        trailingDistancePoints: 50,
       },
     },
     {
       id: 'strat-win-retest',
-      name: '10R Pullback & Reteste',
+      name: 'Pullback & Reteste',
       scaleLabel: '10R',
       isActive: false,
       isHedged: false,
       pnl: 0,
       trades: 0,
       magic: 204001,
-      description: 'Entrada no recuo de 25 pts sustentado por Score anti-clímax 4..6.',
+      description: 'Entrada no recuo técnico sustentado por Score anti-clímax 4..6.',
       customParams: {
         contracts: 1,
+        boxSizeR: 10,
         pullbackPoints: 25,
         scalpStopPoints: 50,
         scalpTargetPoints: 100,
+        stopLossPoints: 50,
+        takeProfitPoints: 100,
+        breakevenTriggerPoints: 40,
+        breakevenOffsetPoints: 10,
       },
     },
     {
       id: 'strat-win-scalper',
-      name: 'Scalper 10R Rápido',
+      name: 'Scalper Rápido',
       scaleLabel: '10R',
       isActive: false,
       isHedged: false,
       pnl: 0,
       trades: 0,
       magic: 205001,
-      description: 'Disparos rápidos com alvo de 50 pts e stop curto na microestrutura.',
+      description: 'Disparos rápidos com alvo curto e stop cirúrgico na microestrutura.',
       customParams: {
         contracts: 1,
+        boxSizeR: 10,
         scalpTargetPoints: 50,
         scalpStopPoints: 50,
+        stopLossPoints: 50,
+        takeProfitPoints: 50,
+        breakevenTriggerPoints: 30,
+        breakevenOffsetPoints: 5,
       },
     },
     {
       id: 'strat-win-trend',
-      name: 'Trend Follower 10R',
+      name: 'Trend Follower',
       scaleLabel: '10R',
       isActive: false,
       isHedged: false,
@@ -86,15 +178,86 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Filtro de tendência contínua do fluxo institucional (Lookback 20).',
       customParams: {
         contracts: 1,
+        boxSizeR: 10,
         trendLookback: 20,
         trailingStopPoints: 50,
+        stopLossPoints: 100,
+        takeProfitPoints: 300,
+        breakevenTriggerPoints: 80,
+        breakevenOffsetPoints: 20,
+        trailingActivationPoints: 80,
+        trailingDistancePoints: 50,
       },
     },
   ],
   WDO: [
     {
+      id: 'strat-wdo-mother',
+      name: 'Robô Mãe Fluxo (Principal)',
+      scaleLabel: '2.5R',
+      isActive: true,
+      isHedged: false,
+      pnl: 0,
+      trades: 0,
+      magic: 150201,
+      description: 'Motor Renko Principal no Mini-Dólar com avanço de fluxo contínuo.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 5,
+        stopLossPoints: 5.0,
+        takeProfitPoints: 10.0,
+        breakevenTriggerPoints: 3.0,
+        breakevenOffsetPoints: 1.0,
+        trailingActivationPoints: 4.0,
+        trailingDistancePoints: 2.5,
+        maxPyramids: 3,
+      },
+    },
+    {
+      id: 'strat-wdo-directional-buy',
+      name: 'RoboCompra Direcional',
+      scaleLabel: '2.5R',
+      isActive: false,
+      isHedged: true,
+      pnl: 0,
+      trades: 0,
+      magic: 100001,
+      description: 'Operações exclusivas de compra no Mini-Dólar.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 5,
+        stopLossPoints: 4.0,
+        takeProfitPoints: 8.0,
+        breakevenTriggerPoints: 3.0,
+        breakevenOffsetPoints: 1.0,
+        trailingActivationPoints: 4.0,
+        trailingDistancePoints: 2.0,
+      },
+    },
+    {
+      id: 'strat-wdo-directional-sell',
+      name: 'RoboVenda Direcional',
+      scaleLabel: '2.5R',
+      isActive: false,
+      isHedged: true,
+      pnl: 0,
+      trades: 0,
+      magic: 100002,
+      description: 'Operações exclusivas de venda no Mini-Dólar.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 5,
+        stopLossPoints: 4.0,
+        takeProfitPoints: 8.0,
+        breakevenTriggerPoints: 3.0,
+        breakevenOffsetPoints: 1.0,
+        trailingActivationPoints: 4.0,
+        trailingDistancePoints: 2.0,
+      },
+    },
+    {
       id: 'strat-wdo-2.5r-pyramid',
-      name: '2.5R Pirâmide de Fluxo',
+      name: 'Pirâmide de Fluxo',
       scaleLabel: '2.5R',
       isActive: false,
       isHedged: false,
@@ -104,13 +267,20 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Pirâmide com delta micro no Mini-Dólar (Box 2,5 pts).',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         maxPyramids: 3,
         scalpTargetPoints: 2.5,
+        stopLossPoints: 5.0,
+        takeProfitPoints: 10.0,
+        breakevenTriggerPoints: 3.0,
+        breakevenOffsetPoints: 1.0,
+        trailingActivationPoints: 4.0,
+        trailingDistancePoints: 2.5,
       },
     },
     {
       id: 'strat-wdo-retest',
-      name: '2.5R Reteste na Abertura',
+      name: 'Reteste na Abertura',
       scaleLabel: '2.5R',
       isActive: false,
       isHedged: false,
@@ -120,14 +290,19 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Pullback calibrado na abertura do box (BOX_OPEN) com 2,5 pts de recuo.',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         pullbackPoints: 2.5,
         scalpStopPoints: 2.5,
         scalpTargetPoints: 5.0,
+        stopLossPoints: 2.5,
+        takeProfitPoints: 5.0,
+        breakevenTriggerPoints: 2.0,
+        breakevenOffsetPoints: 0.5,
       },
     },
     {
       id: 'strat-wdo-scalper',
-      name: 'Scalper WDO Micro',
+      name: 'Scalper Micro',
       scaleLabel: '2.5R',
       isActive: false,
       isHedged: false,
@@ -137,13 +312,18 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Scalper de 5,0 pts com stop cirúrgico de 2,5 pts.',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         scalpTargetPoints: 5.0,
         scalpStopPoints: 2.5,
+        stopLossPoints: 2.5,
+        takeProfitPoints: 5.0,
+        breakevenTriggerPoints: 2.0,
+        breakevenOffsetPoints: 0.5,
       },
     },
     {
       id: 'strat-wdo-trend',
-      name: 'Trend WDO Flow',
+      name: 'Trend Flow',
       scaleLabel: '2.5R',
       isActive: false,
       isHedged: false,
@@ -153,15 +333,86 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Acompanhamento de tendência com absorção passiva no book.',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         trendLookback: 20,
         trailingStopPoints: 2.5,
+        stopLossPoints: 5.0,
+        takeProfitPoints: 15.0,
+        breakevenTriggerPoints: 4.0,
+        breakevenOffsetPoints: 1.0,
+        trailingActivationPoints: 4.0,
+        trailingDistancePoints: 2.5,
       },
     },
   ],
   BIT: [
     {
+      id: 'strat-bit-mother',
+      name: 'Robô Mãe Fluxo (Principal)',
+      scaleLabel: '100R',
+      isActive: true,
+      isHedged: false,
+      pnl: 0,
+      trades: 0,
+      magic: 102030,
+      description: 'Motor Renko Principal no Bitcoin B3 com box de 100 pts.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 5,
+        stopLossPoints: 200,
+        takeProfitPoints: 500,
+        breakevenTriggerPoints: 150,
+        breakevenOffsetPoints: 50,
+        trailingActivationPoints: 200,
+        trailingDistancePoints: 100,
+        maxPyramids: 3,
+      },
+    },
+    {
+      id: 'strat-bit-directional-buy',
+      name: 'RoboCompra Direcional',
+      scaleLabel: '100R',
+      isActive: false,
+      isHedged: true,
+      pnl: 0,
+      trades: 0,
+      magic: 100001,
+      description: 'Operações direcionais de compra no Bitcoin B3.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 5,
+        stopLossPoints: 200,
+        takeProfitPoints: 400,
+        breakevenTriggerPoints: 150,
+        breakevenOffsetPoints: 50,
+        trailingActivationPoints: 200,
+        trailingDistancePoints: 100,
+      },
+    },
+    {
+      id: 'strat-bit-directional-sell',
+      name: 'RoboVenda Direcional',
+      scaleLabel: '100R',
+      isActive: false,
+      isHedged: true,
+      pnl: 0,
+      trades: 0,
+      magic: 100002,
+      description: 'Operações direcionais de venda no Bitcoin B3.',
+      customParams: {
+        contracts: 1,
+        boxSizeR: 5,
+        stopLossPoints: 200,
+        takeProfitPoints: 400,
+        breakevenTriggerPoints: 150,
+        breakevenOffsetPoints: 50,
+        trailingActivationPoints: 200,
+        trailingDistancePoints: 100,
+      },
+    },
+    {
       id: 'strat-bit-100r-pyramid',
-      name: '100R Fluxo & Volatilidade',
+      name: 'Fluxo & Volatilidade',
       scaleLabel: '100R',
       isActive: false,
       isHedged: false,
@@ -171,13 +422,20 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Pioneiro em Bitcoin B3 com box de 100 pts e detecção de agressão.',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         maxPyramids: 3,
         scalpTargetPoints: 200,
+        stopLossPoints: 200,
+        takeProfitPoints: 400,
+        breakevenTriggerPoints: 150,
+        breakevenOffsetPoints: 50,
+        trailingActivationPoints: 200,
+        trailingDistancePoints: 100,
       },
     },
     {
       id: 'strat-bit-retest',
-      name: 'Reteste 100R Bitcoin',
+      name: 'Reteste Bitcoin',
       scaleLabel: '100R',
       isActive: false,
       isHedged: false,
@@ -187,14 +445,19 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Reteste em suporte/resistência com recuo de 50 pts.',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         pullbackPoints: 50,
         scalpStopPoints: 200,
         scalpTargetPoints: 400,
+        stopLossPoints: 200,
+        takeProfitPoints: 400,
+        breakevenTriggerPoints: 150,
+        breakevenOffsetPoints: 50,
       },
     },
     {
       id: 'strat-bit-scalper',
-      name: 'Scalper BIT Momentum',
+      name: 'Scalper Momentum',
       scaleLabel: '100R',
       isActive: false,
       isHedged: false,
@@ -204,13 +467,18 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Exploração de explosões de momentum com alvo de 200 pts.',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         scalpTargetPoints: 200,
         scalpStopPoints: 200,
+        stopLossPoints: 200,
+        takeProfitPoints: 200,
+        breakevenTriggerPoints: 100,
+        breakevenOffsetPoints: 25,
       },
     },
     {
       id: 'strat-bit-trend',
-      name: 'Trend BIT Institucional',
+      name: 'Trend Institucional',
       scaleLabel: '100R',
       isActive: false,
       isHedged: false,
@@ -220,8 +488,15 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Condução de tendência ampla com trailing stop estendido.',
       customParams: {
         contracts: 1,
+        boxSizeR: 5,
         trendLookback: 20,
         trailingStopPoints: 100,
+        stopLossPoints: 200,
+        takeProfitPoints: 600,
+        breakevenTriggerPoints: 200,
+        breakevenOffsetPoints: 50,
+        trailingActivationPoints: 250,
+        trailingDistancePoints: 100,
       },
     },
   ],
@@ -271,5 +546,27 @@ export function loadStoredAssetStrategies(): Record<AssetKey, AssetStrategyState
 export function saveStoredAssetStrategies(state: Record<AssetKey, AssetStrategyState[]>): void {
   try {
     localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(state));
-  } catch {}
+  } catch { }
+}
+
+/**
+ * Verifica se uma ordem ou posição pertence a uma estratégia específica.
+ * Considera os magics equivalentes do Robô Mãe por ativo (ex: 150201 / 102030 para WDO).
+ */
+export function isOrderMatchingStrategy(
+  magic: number | undefined | null,
+  strategy: AssetStrategyState,
+  assetKey: AssetKey
+): boolean {
+  if (!magic) return false;
+  const m = Number(magic);
+  if (m === strategy.magic) return true;
+  // Equivalência do Robô Mãe
+  if (strategy.magic === 102030 || strategy.id.includes('mother')) {
+    if (m === 102030) return true;
+    if (assetKey === 'WIN' && m === 150101) return true;
+    if (assetKey === 'WDO' && m === 150201) return true;
+    if (assetKey === 'BIT' && m === 150301) return true;
+  }
+  return false;
 }

@@ -15,13 +15,22 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
   const loadData = () => {
     const list = ReplayHistoryService.getSessions(filterAsset === 'ALL' ? undefined : filterAsset);
     setSessions(list);
-    if (list.length > 0 && !selectedSessionId) {
-      setSelectedSessionId(list[0].id);
+    if (list.length > 0) {
+      setSelectedSessionId((prev) => (prev && list.some((s) => s.id === prev) ? prev : list[0].id));
+    } else {
+      setSelectedSessionId(null);
     }
   };
 
   useEffect(() => {
     loadData();
+    const handleUpdate = () => loadData();
+    window.addEventListener('replay_history_updated', handleUpdate);
+    window.addEventListener('storage', handleUpdate);
+    return () => {
+      window.removeEventListener('replay_history_updated', handleUpdate);
+      window.removeEventListener('storage', handleUpdate);
+    };
   }, [filterAsset]);
 
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) || sessions[0] || null;
@@ -113,11 +122,10 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                 <div
                   key={s.id}
                   onClick={() => setSelectedSessionId(s.id)}
-                  className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
-                    isSelected
+                  className={`p-2.5 rounded-lg border cursor-pointer transition-all ${isSelected
                       ? 'bg-slate-900 border-indigo-500/60 shadow-lg'
                       : 'bg-slate-900/40 border-slate-800/80 hover:bg-slate-900/80 hover:border-slate-700'
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
@@ -125,11 +133,10 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                       {s.dateStr} {s.timeStr}
                     </span>
                     <span
-                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${
-                        s.assetId === 'WIN'
+                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${s.assetId === 'WIN'
                           ? 'bg-indigo-950/60 text-indigo-300 border-indigo-700/50'
                           : 'bg-amber-950/60 text-amber-300 border-amber-700/50'
-                      }`}
+                        }`}
                     >
                       {s.assetId} · {s.boxPoints}p
                     </span>
@@ -192,9 +199,8 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                 <div className="text-right">
                   <div className="text-[10px] uppercase font-bold text-slate-400">Resultado Líquido</div>
                   <div
-                    className={`text-xl font-mono font-black ${
-                      selectedSession.totalFinancial >= 0 ? 'text-emerald-400' : 'text-red-400'
-                    }`}
+                    className={`text-xl font-mono font-black ${selectedSession.totalFinancial >= 0 ? 'text-emerald-400' : 'text-red-400'
+                      }`}
                   >
                     {selectedSession.totalFinancial >= 0 ? '+' : ''}R$ {selectedSession.totalFinancial.toFixed(2)}
                     <span className="text-xs font-normal text-slate-400 ml-1.5">
@@ -212,9 +218,8 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                     Profit Factor
                   </span>
                   <span
-                    className={`text-lg font-mono font-bold ${
-                      selectedSession.profitFactor >= 1.0 ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
+                    className={`text-lg font-mono font-bold ${selectedSession.profitFactor >= 1.0 ? 'text-emerald-400' : 'text-amber-400'
+                      }`}
                   >
                     {selectedSession.profitFactor.toFixed(2)}
                   </span>
@@ -261,57 +266,62 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                 <div className="px-3 py-2 border-b border-slate-800 bg-slate-900/80 flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                     <BarChart2 className="w-3.5 h-3.5 text-indigo-400" />
-                    Trilha de Ordens Desta Sessão ({selectedSession.orders.length})
+                    Trilha de Ordens Desta Sessão ({(selectedSession.orders || []).length})
                   </span>
                 </div>
 
                 <div className="flex-1 overflow-y-auto">
-                  <table className="w-full text-left text-[11px] font-mono">
-                    <thead className="bg-slate-950/80 text-slate-400 sticky top-0 border-b border-slate-800">
-                      <tr>
-                        <th className="px-3 py-1.5 font-semibold">Hora</th>
-                        <th className="px-3 py-1.5 font-semibold">Lado</th>
-                        <th className="px-3 py-1.5 font-semibold">Entrada</th>
-                        <th className="px-3 py-1.5 font-semibold">Saída</th>
-                        <th className="px-3 py-1.5 font-semibold">Motivo</th>
-                        <th className="px-3 py-1.5 font-semibold text-right">Pontos</th>
-                        <th className="px-3 py-1.5 font-semibold text-right">Resultado</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/40">
-                      {selectedSession.orders.map((ord, idx) => {
-                        const isWin = (ord.financialResult || 0) > 0;
-                        const isLoss = (ord.financialResult || 0) < 0;
-                        return (
-                          <tr key={ord.id || idx} className="hover:bg-slate-800/30 transition-colors">
-                            <td className="px-3 py-1 text-slate-400">{ord.timeStr || '--:--:--'}</td>
-                            <td className="px-3 py-1">
-                              <span
-                                className={`px-1.5 py-0.2 rounded font-bold text-[10px] ${
-                                  ord.type === 'BUY'
-                                    ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
-                                    : 'bg-red-950/80 text-red-300 border border-red-800/60'
-                                }`}
-                              >
-                                {ord.type}
-                              </span>
-                            </td>
-                            <td className="px-3 py-1 text-slate-200">{ord.entryPrice}</td>
-                            <td className="px-3 py-1 text-slate-200">{ord.exitPrice || '-'}</td>
-                            <td className="px-3 py-1 text-slate-400">{ord.exitReason || ord.status}</td>
-                            <td className={`px-3 py-1 text-right font-bold ${isWin ? 'text-emerald-400' : isLoss ? 'text-red-400' : 'text-slate-400'}`}>
-                              {ord.pointsResult ? `${ord.pointsResult > 0 ? '+' : ''}${ord.pointsResult}` : '0'}
-                            </td>
-                            <td className={`px-3 py-1 text-right font-bold ${isWin ? 'text-emerald-400' : isLoss ? 'text-red-400' : 'text-slate-400'}`}>
-                              {ord.financialResult !== undefined
-                                ? `R$ ${ord.financialResult > 0 ? '+' : ''}${ord.financialResult.toFixed(2)}`
-                                : '-'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                  {(!selectedSession.orders || selectedSession.orders.length === 0) ? (
+                    <div className="p-8 text-center text-slate-500 text-xs">
+                      Nenhuma operação executada nesta rodada de replay (ou executada com modo OPERA pausado).
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-[11px] font-mono">
+                      <thead className="bg-slate-950/80 text-slate-400 sticky top-0 border-b border-slate-800">
+                        <tr>
+                          <th className="px-3 py-1.5 font-semibold">Hora</th>
+                          <th className="px-3 py-1.5 font-semibold">Lado</th>
+                          <th className="px-3 py-1.5 font-semibold">Entrada</th>
+                          <th className="px-3 py-1.5 font-semibold">Saída</th>
+                          <th className="px-3 py-1.5 font-semibold">Motivo</th>
+                          <th className="px-3 py-1.5 font-semibold text-right">Pontos</th>
+                          <th className="px-3 py-1.5 font-semibold text-right">Resultado</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/40">
+                        {selectedSession.orders.map((ord, idx) => {
+                          const isWin = (ord.financialResult || 0) > 0;
+                          const isLoss = (ord.financialResult || 0) < 0;
+                          return (
+                            <tr key={ord.id || idx} className="hover:bg-slate-800/30 transition-colors">
+                              <td className="px-3 py-1 text-slate-400">{ord.timeStr || '--:--:--'}</td>
+                              <td className="px-3 py-1">
+                                <span
+                                  className={`px-1.5 py-0.2 rounded font-bold text-[10px] ${ord.type === 'BUY'
+                                      ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
+                                      : 'bg-red-950/80 text-red-300 border border-red-800/60'
+                                    }`}
+                                >
+                                  {ord.type}
+                                </span>
+                              </td>
+                              <td className="px-3 py-1 text-slate-200">{ord.entryPrice}</td>
+                              <td className="px-3 py-1 text-slate-200">{ord.exitPrice || '-'}</td>
+                              <td className="px-3 py-1 text-slate-400">{ord.exitReason || ord.status}</td>
+                              <td className={`px-3 py-1 text-right font-bold ${isWin ? 'text-emerald-400' : isLoss ? 'text-red-400' : 'text-slate-400'}`}>
+                                {ord.pointsResult ? `${ord.pointsResult > 0 ? '+' : ''}${ord.pointsResult}` : '0'}
+                              </td>
+                              <td className={`px-3 py-1 text-right font-bold ${isWin ? 'text-emerald-400' : isLoss ? 'text-red-400' : 'text-slate-400'}`}>
+                                {ord.financialResult !== undefined
+                                  ? `R$ ${ord.financialResult > 0 ? '+' : ''}${ord.financialResult.toFixed(2)}`
+                                  : '-'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
               </div>
             </div>

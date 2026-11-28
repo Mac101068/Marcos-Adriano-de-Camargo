@@ -526,15 +526,32 @@ export function isOrderForAsset(
 
   // 3. Magic Number
   if (order.magicNumber) {
-    if (asset.id === 'WIN' && (order.magicNumber === 150101 || order.magicNumber === 150102 || order.magicNumber === 100001 || order.magicNumber === 100002)) return true;
-    if (asset.id === 'WDO' && (order.magicNumber === 150201 || order.magicNumber === 150202 || order.magicNumber === 100001 || order.magicNumber === 100002)) return true;
-    if (asset.id === 'BTCBR' && (order.magicNumber === 150301 || order.magicNumber === 150302 || order.magicNumber === 100001 || order.magicNumber === 100002)) return true;
-    if (order.magicNumber === 102030) {
-      if (asset.id === 'WIN') return p >= 50000;
-      if (asset.id === 'WDO') return p > 0 && p < 20000;
+    const m = Number(order.magicNumber);
+    if (asset.id === 'WIN') {
+      if (
+        m === 150101 || m === 150102 || m === 100001 || m === 100002 ||
+        m === 201001 || m === 202001 || m === 203001 || m === 204001 || m === 205001 || m === 206001
+      ) return true;
+    }
+    if (asset.id === 'WDO') {
+      if (
+        m === 150201 || m === 150202 || m === 100001 || m === 100002 ||
+        m === 201002 || m === 202002 || m === 203002 || m === 204002 || m === 205002 || m === 206002
+      ) return true;
+    }
+    if (asset.id === 'BTCBR' || (asset.id as string) === 'BIT') {
+      if (
+        m === 150301 || m === 150302 || m === 100001 || m === 100002 ||
+        m === 201003 || m === 202003 || m === 203003 || m === 204003 || m === 205003 || m === 206003
+      ) return true;
+    }
+    if (m === 102030) {
+      if (asset.id === 'WIN') return !Number.isFinite(p) || p >= 50000;
+      if (asset.id === 'WDO') return !Number.isFinite(p) || (p > 0 && p < 20000);
+      if (asset.id === 'BTCBR' || (asset.id as string) === 'BIT') return !Number.isFinite(p) || p >= 50000;
       return false;
     }
-    if (order.magicNumber === 999999) {
+    if (m === 999999) {
       if (Number.isFinite(p) && p > 0) return isPriceSaneForAsset(p, asset);
       return true;
     }

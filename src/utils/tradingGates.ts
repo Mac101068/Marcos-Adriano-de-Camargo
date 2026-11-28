@@ -19,7 +19,8 @@ import { parseHHMM, areTimeGatesEnforced } from './sessionRules';
  * porta para ordens REAIS (MT5 conectado) e para a SESSÃO SIMULADA do replay. `areTimeGatesEnforced`
  * é virado pelo App; coletor/sombra herdam pelo mesmo caminho (paperStrategyBot chama esta função).
  */
-export function isWithinTradingWindow(timestamp: number, config: AutomationConfig): boolean {
+export function isWithinTradingWindow(timestamp: number, config: AutomationConfig, isReplayMode?: boolean): boolean {
+  if (isReplayMode) return true; // Replay opera toda a fita histórica sem bloqueio de fuso horário
   if (!areTimeGatesEnforced()) return true;
   if (!config.tradingHoursEnabled) return true;
   const startMin = parseHHMM(config.tradingStartTime);

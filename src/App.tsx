@@ -206,7 +206,7 @@ import { DEFAULT_ASSET_ID } from './assets/assetRegistry';
 if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
   try {
     OrderAuditService.purgeOrphanOpenOrders();
-  } catch {}
+  } catch { }
 }
 
 import { IntradayOrderAudit } from './components/IntradayOrderAudit';
@@ -221,7 +221,7 @@ import { TechnicalEvaluationView } from './components/TechnicalEvaluationView';
 import { AlertChip } from './components/AlertChip';
 import { ActiveEAsChartHud } from './components/ActiveEAsChartHud';
 import { AssetStrategyPanel } from './components/AssetStrategyPanel';
-import { loadStoredAssetStrategies, saveStoredAssetStrategies, AssetStrategyState, StrategyCustomParams } from './types/assetStrategies';
+import { loadStoredAssetStrategies, saveStoredAssetStrategies, AssetStrategyState, StrategyCustomParams, StrategyExecutionMode, isOrderMatchingStrategy } from './types/assetStrategies';
 
 import { StrategyLibraryService, mergeConfig, splitStrategyPatch } from './services/strategyLibraryService';
 
@@ -703,7 +703,7 @@ export default function App() {
         magic,
         paused: target.paused,
       });
-    } catch {}
+    } catch { }
   }, [syncDirectionalSnapshots]);
 
   /**
@@ -869,6 +869,26 @@ export default function App() {
   // Estratégias por Ativo com Autonomia e Persistência individual (WIN, WDO, BIT)
   const [assetStrategies, setAssetStrategies] = useState<Record<AssetKey, AssetStrategyState[]>>(() => loadStoredAssetStrategies());
 
+  // Trava explícita: MODO SIMULADO (PAPER / ESTUDO) vs AO VIVO (MT5)
+  // Padrão seguro = SIMULADO (zero ordens enviadas ao MT5 ao habilitar estratégias)
+  const [strategyExecutionMode, setStrategyExecutionMode] = useState<StrategyExecutionMode>(() => {
+    try {
+      return (localStorage.getItem('fluxo_strategy_exec_mode_v1') as StrategyExecutionMode) || 'SIMULADO';
+    } catch {
+      return 'SIMULADO';
+    }
+  });
+
+  const handleToggleStrategyExecutionMode = useCallback(() => {
+    setStrategyExecutionMode((prev) => {
+      const next: StrategyExecutionMode = prev === 'SIMULADO' ? 'AO_VIVO' : 'SIMULADO';
+      try {
+        localStorage.setItem('fluxo_strategy_exec_mode_v1', next);
+      } catch { }
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     saveStoredAssetStrategies(assetStrategies);
   }, [assetStrategies]);
@@ -877,10 +897,23 @@ export default function App() {
     setAssetStrategies((prev) => {
       const k = toAssetKey(asset.id);
       const list = prev[k] || [];
-      const nextList = list.map((s) => (s.id === strategyId ? { ...s, isActive: !s.isActive } : s));
+      const nextList = list.map((s) => {
+        if (s.id !== strategyId) return s;
+        const nextActive = !s.isActive;
+        // Só sincroniza disparo ao vivo no MT5 se o operador estiver explicitamente em modo AO_VIVO
+        if (strategyExecutionMode === 'AO_VIVO') {
+          if (s.magic === 102030) {
+            setConfig((c) => ({ ...c, active: nextActive }));
+          }
+          if (s.magic === 100001 || s.magic === 100002) {
+            handleToggleDirectionalRobot(s.magic as DirectionalMagic);
+          }
+        }
+        return { ...s, isActive: nextActive };
+      });
       return { ...prev, [k]: nextList };
     });
-  }, [asset.id]);
+  }, [asset.id, strategyExecutionMode, handleToggleDirectionalRobot]);
 
   const handleToggleStrategyHedge = useCallback((strategyId: string) => {
     setAssetStrategies((prev) => {
@@ -913,7 +946,23 @@ export default function App() {
     setAssetStrategies((prev) => {
       const k = toAssetKey(asset.id);
       const list = prev[k] || [];
-      const nextList = list.map((s) => (s.id === strategyId ? { ...s, customParams: { ...(s.customParams || {}), ...params } } : s));
+      const nextList = list.map((s) => {
+        if (s.id !== strategyId) return s;
+        const updatedParams = { ...(s.customParams || {}), ...params };
+        if (s.magic === 102030) {
+          setConfig((c) => ({
+            ...c,
+            contracts: updatedParams.contracts ?? c.contracts,
+            stopLossPoints: updatedParams.stopLossPoints ?? c.stopLossPoints,
+            takeProfitPoints: updatedParams.takeProfitPoints ?? c.takeProfitPoints,
+            breakevenTriggerPoints: updatedParams.breakevenTriggerPoints ?? c.breakevenTriggerPoints,
+            breakevenOffsetPoints: updatedParams.breakevenOffsetPoints ?? c.breakevenOffsetPoints,
+            trailingActivationPoints: updatedParams.trailingActivationPoints ?? c.trailingActivationPoints,
+            trailingDistancePoints: updatedParams.trailingDistancePoints ?? c.trailingDistancePoints,
+          }));
+        }
+        return { ...s, customParams: updatedParams };
+      });
       return { ...prev, [k]: nextList };
     });
   }, [asset.id]);
@@ -1208,7 +1257,7 @@ export default function App() {
             profileName: strategy.name,
             config: updated
           }));
-        } catch {}
+        } catch { }
       }
       try {
         saasChannelRef.current?.postMessage({
@@ -1216,7 +1265,7 @@ export default function App() {
           profileName: strategy.name,
           config: updated
         });
-      } catch {}
+      } catch { }
     }
 
     // Trocar de estratégia com posições no livro é mudança de regras no meio do jogo: as
@@ -1249,8 +1298,15 @@ export default function App() {
 
   const handleApplyConfigBundle = (cfg: AutomationConfig, name?: string, isRemoteSync?: boolean) => {
     const bundleName = (name || cfg.profileName || 'Estratégia ativa').trim();
+    let saneCfg = { ...cfg };
+    if (asset.id === 'WDO') {
+      if (saneCfg.boxPoints && saneCfg.boxPoints > 5) saneCfg.boxPoints = 2.5;
+      if (saneCfg.minDeltaThreshold && saneCfg.minDeltaThreshold > 50) saneCfg.minDeltaThreshold = 15;
+      if (saneCfg.stopLossPoints && saneCfg.stopLossPoints > 20) saneCfg.stopLossPoints = 2.5;
+      if (saneCfg.takeProfitPoints && saneCfg.takeProfitPoints > 30) saneCfg.takeProfitPoints = 5.0;
+    }
     const merged: AutomationConfig = {
-      ...mergeConfig(cfg),
+      ...mergeConfig(saneCfg),
       profileName: bundleName,
       // Desempara do id anterior: o vínculo abaixo é por nome (reusa) ou por criação.
       strategyId: null,
@@ -1384,13 +1440,11 @@ export default function App() {
 
         isPending ? 'Limitada cancelada pela trava financeira' : `Liquidação pela trava financeira (${pts >= 0 ? '+' : ''}${pts} pts)`,
 
-        `${lock.reason} ${
+        `${lock.reason} ${isPending
 
-          isPending
+          ? `Entrada limitada em ${o.limitPrice} pts foi cancelada sem executar.`
 
-            ? `Entrada limitada em ${o.limitPrice} pts foi cancelada sem executar.`
-
-            : `Posição ${o.role === 'MAIN' ? 'principal (surfe)' : `pirâmide #${o.pyramidLevel || 1}`} liquidada a mercado a ${price} pts. Resultado: R$ ${fin.toFixed(2)}.`
+          : `Posição ${o.role === 'MAIN' ? 'principal (surfe)' : `pirâmide #${o.pyramidLevel || 1}`} liquidada a mercado a ${price} pts. Resultado: R$ ${fin.toFixed(2)}.`
 
         }`,
 
@@ -1526,6 +1580,8 @@ export default function App() {
   // direcionais para mandar o stop protegido / a saída à corretora sem esperar o próximo render.
   const ordersRef = useRef<TradeOrder[]>(orders);
   ordersRef.current = orders;
+  // Livro de ordens local e síncrono dedicado à sessão de Replay em andamento
+  const replaySessionOrdersRef = useRef<TradeOrder[]>([]);
   // Último SL enviado à ponte por ticket: evita reenviar o mesmo ORDER_MODIFY_SL a cada tick.
   const lastSentDirSlRef = useRef<Map<number, number>>(new Map());
   // Tickets cuja saída (SL/TP/BE) já foi enviada à ponte: nunca mandar o fechamento duas vezes.
@@ -1565,7 +1621,7 @@ export default function App() {
       const next = !prev;
       try {
         localStorage.setItem('fluxo_order_notifs_muted_v1', next ? '1' : '0');
-      } catch {}
+      } catch { }
       return next;
     });
   }, []);
@@ -1755,7 +1811,7 @@ export default function App() {
 
   // Instâncias dos motores de cálculo
 
-    // Repositório de feeds, motores e Times & Trades INDEPENDENTES por ativo
+  // Repositório de feeds, motores e Times & Trades INDEPENDENTES por ativo
   const assetStateRef = useRef<Record<AssetId, {
     ticks: Tick[];
     boxes: RenkoBox[];
@@ -2642,8 +2698,8 @@ export default function App() {
         timeframeSec < 60
           ? `${timeframeSec}s`
           : timeframeSec < 3600
-          ? `${Math.round(timeframeSec / 60)}min`
-          : `${Math.round(timeframeSec / 3600)}h`;
+            ? `${Math.round(timeframeSec / 60)}min`
+            : `${Math.round(timeframeSec / 3600)}h`;
       if (renkoRes.newBoxClosed) {
         // Preenchimento Renko: um tick pode fechar vários boxes — o coletor recebe TODOS,
         // cada um com o histórico anterior ao próprio box.
@@ -2770,7 +2826,7 @@ export default function App() {
             }
             if (!robot.paused && sigRes.intent) {
               const int = sigRes.intent;
-              const isLiveExec = !isReplaying && mt5State.status === 'CONNECTED' && robot.executionMode === 'LIVE';
+              const isLiveExec = !isReplaying && mt5State.status === 'CONNECTED' && robot.executionMode === 'LIVE' && strategyExecutionMode === 'AO_VIVO';
               newDirOrdersToAdd.push({
                 id: int.id,
                 symbol: int.symbol,
@@ -2807,7 +2863,7 @@ export default function App() {
               }
             }
 
-            if (sigRes.closed.length > 0 && !isReplaying && !isReplayingRef.current && mt5State.status === 'CONNECTED' && robot.executionMode === 'LIVE' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            if (sigRes.closed.length > 0 && !isReplaying && !isReplayingRef.current && mt5State.status === 'CONNECTED' && robot.executionMode === 'LIVE' && strategyExecutionMode === 'AO_VIVO' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
               // A ponte lê `robotMagic` (não `magic`): sem ele o filtro some e ela zeraria TODAS as
               // posições do ativo, inclusive as dos outros EAs e a venda aberta em hedge.
               wsRef.current.send(JSON.stringify({
@@ -2820,11 +2876,32 @@ export default function App() {
           }
 
           if (newDirOrdersToAdd.length > 0) {
+            if (isReplayingRef.current) {
+              replaySessionOrdersRef.current = [...newDirOrdersToAdd, ...replaySessionOrdersRef.current];
+            }
             setOrders((prev) => [...newDirOrdersToAdd, ...prev]);
           }
 
           // Se houve fechamentos por sinal contrário (onCloseOpposite) nos robôs direcionais:
           if (allClosed.length > 0) {
+            if (isReplayingRef.current) {
+              replaySessionOrdersRef.current = replaySessionOrdersRef.current.map((o) => {
+                const cMatch = allClosed.find((c) => c.id === o.id);
+                if (cMatch) {
+                  return {
+                    ...o,
+                    status: (cMatch.financialResult || 0) >= 0 ? ('CLOSED_PROFIT' as const) : ('CLOSED_LOSS' as const),
+                    exitPrice: cMatch.exitPrice,
+                    exitTimestamp: cMatch.exitTimestamp,
+                    exitTimeStr: cMatch.exitTimestamp ? new Date(cMatch.exitTimestamp).toTimeString().split(' ')[0] : undefined,
+                    pointsResult: cMatch.pointsResult,
+                    financialResult: cMatch.financialResult,
+                    exitReason: 'OPPOSITE_ROBOT_SIGNAL' as const,
+                  };
+                }
+                return o;
+              });
+            }
             setOrders((prev) =>
               prev.map((o) => {
                 const cMatch = allClosed.find((c) => c.id === o.id);
@@ -2907,9 +2984,7 @@ export default function App() {
 
                       `Zeragem por Inversão de Mercado (${oppositeType} ➔ ${signalType})`,
 
-                      `Virada do fluxo para ${signalType === 'BUY' ? 'ALTA (Bloco Verde)' : 'BAIXA (Bloco Vermelho)'}. Posição ${
-
-                        o.role === 'MAIN' ? 'Principal (Surfe)' : `Pirâmide #${o.pyramidLevel || 1}`
+                      `Virada do fluxo para ${signalType === 'BUY' ? 'ALTA (Bloco Verde)' : 'BAIXA (Bloco Vermelho)'}. Posição ${o.role === 'MAIN' ? 'Principal (Surfe)' : `Pirâmide #${o.pyramidLevel || 1}`
 
                       } liquidada a mercado a ${tick.price} pts. Resultado: ${pts >= 0 ? '+' : ''}${pts} pts (R$ ${fin.toFixed(2)}).`,
 
@@ -2999,7 +3074,7 @@ export default function App() {
 
               // no replay/feed sintético o robô obedece a barra simulada, ex.: 08:55–17:30.
 
-              if (!isWithinTradingWindow(tick.timestamp, config)) {
+              if (!isWithinTradingWindow(tick.timestamp, config, isReplayingRef.current)) {
 
                 return updatedPrev;
 
@@ -3077,398 +3152,107 @@ export default function App() {
 
 
 
-                let newOrder: TradeOrder;
+              let newOrder: TradeOrder;
 
 
 
-                if (!hasMainOrder) {
+              if (!hasMainOrder) {
 
-                  const mainEvt = OrderAuditService.createEvent(
+                const mainEvt = OrderAuditService.createEvent(
 
-                    'ORDER_DISPATCHED',
+                  'ORDER_DISPATCHED',
 
-                    `Ordem Principal ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} (Surfe de Tendência) [Robô ${robotTag}]`,
+                  `Ordem Principal ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} (Surfe de Tendência) [Robô ${robotTag}]`,
 
-                    `Entrada Matriz no fechamento do 1º bloco ${signalType === 'BUY' ? 'verde' : 'vermelho'} a ${tick.price} pts (${config.contracts} ctro(s)). Mantida aberta até a virada do fluxo!` +
+                  `Entrada Matriz no fechamento do 1º bloco ${signalType === 'BUY' ? 'verde' : 'vermelho'} a ${tick.price} pts (${config.contracts} ctro(s)). Mantida aberta até a virada do fluxo!` +
 
-                      (useLimitEntry ? ` Ordem LIMITADA posicionada em ${pyrLimitPrice} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}).` : ''),
+                  (useLimitEntry ? ` Ordem LIMITADA posicionada em ${pyrLimitPrice} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}).` : ''),
 
-                    tick.price,
+                  tick.price,
 
-                    config.contracts,
+                  config.contracts,
 
-                    result.closedBox!.delta
+                  result.closedBox!.delta
 
-                  );
+                );
 
 
 
-                  const mainEntryAnchor = useLimitEntry ? pyrLimitPrice : tick.price;
-                  const mainSlPts = config.strategyMode === 'SIGNAL_STACK' ? 0 : (config.stopLossPoints && config.stopLossPoints > 0 ? config.stopLossPoints : 0);
-                  const mainSlPrice = mainSlPts > 0
-                    ? (signalType === 'BUY' ? mainEntryAnchor - mainSlPts : mainEntryAnchor + mainSlPts)
-                    : 0;
+                const mainEntryAnchor = useLimitEntry ? pyrLimitPrice : tick.price;
+                const mainSlPts = config.strategyMode === 'SIGNAL_STACK' ? 0 : (config.stopLossPoints && config.stopLossPoints > 0 ? config.stopLossPoints : 0);
+                const mainSlPrice = mainSlPts > 0
+                  ? (signalType === 'BUY' ? mainEntryAnchor - mainSlPts : mainEntryAnchor + mainSlPts)
+                  : 0;
 
-                  newOrder = {
+                newOrder = {
 
-                    id: `ord-main-${Date.now()}`,
+                  id: `ord-main-${Date.now()}`,
 
-                    ticket: Math.floor(100000 + Math.random() * 900000),
+                  ticket: Math.floor(100000 + Math.random() * 900000),
 
-                    timestamp: Date.now(),
+                  timestamp: Date.now(),
 
-                    timeStr: new Date().toTimeString().split(' ')[0],
+                  timeStr: new Date().toTimeString().split(' ')[0],
 
-                    type: signalType,
+                  type: signalType,
 
-                    role: 'MAIN',
+                  role: 'MAIN',
 
-                    entryPrice: mainEntryAnchor,
+                  entryPrice: mainEntryAnchor,
 
-                    limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
+                  limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
 
-                    pendingBoxIndex: useLimitEntry ? result.closedBox!.index : undefined,
+                  pendingBoxIndex: useLimitEntry ? result.closedBox!.index : undefined,
 
-                    contracts: config.contracts,
+                  contracts: config.contracts,
 
-                    stopLoss: mainSlPrice,
+                  stopLoss: mainSlPrice,
 
-                    takeProfit: 0,
+                  takeProfit: 0,
 
-                    status: useLimitEntry ? 'PENDING_LIMIT' : 'OPEN',
+                  status: useLimitEntry ? 'PENDING_LIMIT' : 'OPEN',
 
-                    source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
+                  source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
 
-                    magicNumber: mainRobotMagic(config),
+                  magicNumber: mainRobotMagic(config),
 
-                    triggerReason: `Entrada Principal ${signalType === 'BUY' ? 'Compra' : 'Venda'} (${robotTag} — Surfe até Virada do Fluxo)`,
+                  session_type: (isReplaying || isReplayingRef.current || isSimulating) ? 'REPLAY' : 'DEMO',
 
-                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
+                  is_replay: Boolean(isReplaying || isReplayingRef.current || isSimulating),
 
-                    auditTrail: [mainEvt],
+                  triggerReason: `Entrada Principal ${signalType === 'BUY' ? 'Compra' : 'Venda'} (${robotTag} — Surfe até Virada do Fluxo)`,
 
-                  };
+                  isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
 
+                  auditTrail: [mainEvt],
 
+                };
 
-                  setLatestToast({
 
-                    id: `main-toast-${Date.now()}`,
 
-                    type: signalType,
+                setLatestToast({
 
-                    chartOnly: true,
+                  id: `main-toast-${Date.now()}`,
 
-                    title: useLimitEntry
+                  type: signalType,
 
-                      ? `🎯 ORDEM LIMITADA DA MÃE POSICIONADA! [${robotTag}]`
+                  chartOnly: true,
 
-                      : `🚀 ENTRADA PRINCIPAL ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} EXECUTADA!`,
+                  title: useLimitEntry
 
-                    description: useLimitEntry
+                    ? `🎯 ORDEM LIMITADA DA MÃE POSICIONADA! [${robotTag}]`
 
-                      ? `Limit em ${pyrLimitPrice.toLocaleString('pt-BR')} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}). Só executa se o preço recuar.`
+                    : `🚀 ENTRADA PRINCIPAL ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} EXECUTADA!`,
 
-                      : `Surfe iniciado a ${tick.price.toLocaleString('pt-BR')} pts (${config.contracts} ct). Aberta até a virada do fluxo.`,
+                  description: useLimitEntry
 
-                    timestamp: Date.now(),
+                    ? `Limit em ${pyrLimitPrice.toLocaleString('pt-BR')} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}). Só executa se o preço recuar.`
 
-                  });
+                    : `Surfe iniciado a ${tick.price.toLocaleString('pt-BR')} pts (${config.contracts} ct). Aberta até a virada do fluxo.`,
 
+                  timestamp: Date.now(),
 
-
-                  sendEntryToBridgeOnce(tick.timestamp, {
-
-                    action: 'ORDER_SEND',
-
-                    symbol: config.symbol || (asset.activeContract || asset.primarySymbol),
-
-                    type: signalType,
-
-                    isLimit: useLimitEntry,
-
-                    limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
-
-                    contracts: config.contracts,
-
-                    comment: `PIRAMIDE_MAIN_${signalType}_${mt5TagShort}`,
-
-                    magic: mainRobotMagic(config),
-
-                    timestamp: tick.timestamp,
-
-                  });
-
-                } else {
-
-                  // Ordem da Pirâmide (Subadd com TP de 50 pontos)
-
-                  const pyramidOrders = openSameSide.filter((o) => o.role === 'PYRAMID');
-
-                  const pyramidLevel = pyramidOrders.length + 1;
-
-                  // ACUMULAÇÃO C/V: nenhum alvo e nenhum stop por contrato — a única saída é o
-                  // sinal oposto. Zero aqui é intencional e é o que a estratégia promete.
-                  const isSignalStack = config.strategyMode === 'SIGNAL_STACK';
-                  const tpPoints = isSignalStack
-                    ? 0
-                    : config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE'
-                    ? Math.max(config.boxPoints, config.pyramidTpPoints || config.boxPoints)
-                    : (config.pyramidTpPoints || 50);
-
-                  // TP/SL são ancorados no preço real de entrada (fechamento ou nível do Limit)
-
-                  const entryAnchor = useLimitEntry ? pyrLimitPrice : tick.price;
-
-                  const targetTp =
-
-                    signalType === 'BUY' ? entryAnchor + tpPoints : entryAnchor - tpPoints;
-
-                  const pyrContracts = config.pyramidContracts || 1;
-
-                  // Stop OPCIONAL da pirâmide: 0 = sem stop fixo (saída só pela inversão do fluxo)
-
-                  const pyrSlPoints = !isSignalStack && (config.pyramidSlPoints ?? 0) > 0 ? config.pyramidSlPoints : 0;
-
-                  const targetSl = pyrSlPoints > 0
-
-                    ? (signalType === 'BUY' ? entryAnchor - pyrSlPoints : entryAnchor + pyrSlPoints)
-
-                    : 0;
-
-
-
-                  const pyrEvt = OrderAuditService.createEvent(
-
-                    'ORDER_DISPATCHED',
-
-                    `Ordem da Pirâmide #${pyramidLevel} (${signalType === 'BUY' ? 'COMPRA' : 'VENDA'}) [Robô ${robotTag}]`,
-
-                    `Nova compra/venda no fechamento do bloco ${signalType === 'BUY' ? 'verde' : 'vermelho'} (${pyrContracts} ctro). ${useLimitEntry ? `Ordem LIMITADA em ${pyrLimitPrice} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}).` : `Entrada a mercado a ${tick.price} pts.`} Alvo TP fixo em +${tpPoints} pts (${targetTp} pts).${pyrSlPoints > 0 ? ` Stop de proteção em ${targetSl} pts (-${pyrSlPoints} pts).` : ' Sem stop fixo (saída por inversão).'}`,
-
-                    tick.price,
-
-                    pyrContracts,
-
-                    result.closedBox!.delta
-
-                  );
-
-
-
-                  newOrder = {
-
-                    id: `ord-pyr-${Date.now()}-${pyramidLevel}`,
-
-                    ticket: Math.floor(100000 + Math.random() * 900000),
-
-                    timestamp: Date.now(),
-
-                    timeStr: new Date().toTimeString().split(' ')[0],
-
-                    type: signalType,
-
-                    role: 'PYRAMID',
-
-                    pyramidLevel,
-
-                    entryPrice: entryAnchor,
-
-                    limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
-
-                    pendingBoxIndex: useLimitEntry ? result.closedBox!.index : undefined,
-
-                    contracts: pyrContracts,
-
-                    stopLoss: isSignalStack ? 0 : targetSl,
-
-                    takeProfit: isSignalStack ? 0 : targetTp,
-
-                    status: useLimitEntry ? 'PENDING_LIMIT' : 'OPEN',
-
-                    source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
-
-                    magicNumber: mainRobotMagic(config),
-
-                    triggerReason: `Pirâmide #${pyramidLevel} ${signalType === 'BUY' ? 'Compra' : 'Venda'} ${robotTag} (+${tpPoints}p TP)`,
-
-                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
-
-                    auditTrail: [pyrEvt],
-
-                  };
-
-
-
-                  setLatestToast({
-
-                    id: `pyr-toast-${Date.now()}`,
-
-                    type: signalType,
-
-                    chartOnly: true,
-
-                    title: useLimitEntry
-
-                      ? `🎯 PIRÂMIDE #${pyramidLevel} LIMIT POSICIONADA [${mt5TagShort}] (+${tpPoints}p TP)`
-
-                      : `🔺 PIRÂMIDE #${pyramidLevel} ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} [${mt5TagShort}] (+${tpPoints}p TP)!`,
-
-                    description: useLimitEntry
-
-                      ? `Aguardando recuo até ${pyrLimitPrice.toLocaleString('pt-BR')} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}). TP em ${targetTp.toLocaleString('pt-BR')} pts.`
-
-                      : `Entrada a ${tick.price.toLocaleString('pt-BR')} pts. Alvo TP em ${targetTp.toLocaleString('pt-BR')} pts (+1 box).`,
-
-                    timestamp: Date.now(),
-
-                  });
-
-
-
-                  sendEntryToBridgeOnce(tick.timestamp, {
-
-                    action: 'ORDER_SEND',
-
-                    symbol: config.symbol || (asset.activeContract || asset.primarySymbol),
-
-                    type: signalType,
-
-                    isLimit: useLimitEntry,
-
-                    limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
-
-                    contracts: pyrContracts,
-
-                    tp: tpPoints,
-
-                    sl: pyrSlPoints,
-
-                    comment: `PIRAMIDE_SUB_${pyramidLevel}_${mt5TagShort}`,
-
-                    magic: mainRobotMagic(config),
-
-                    timestamp: tick.timestamp,
-
-                  });
-
-                }
-
-
-
-                return [newOrder, ...updatedPrev];
-
-              });
-
-            } else {
-
-              // =========================================================================
-
-              // ESTRATÉGIA 2: RETESTE / PULLBACK CLÁSSICO INSTITUCIONAL
-
-              // =========================================================================
-
-              const signalType = result.signal;
-
-              const isPullbackMode = config.entryTriggerType === 'PULLBACK_ENTRY';
-
-
-
-              // Calcula o preço do reteste/pullback na entrada
-
-              let limitPrice = tick.price;
-
-              if (isPullbackMode) {
-
-                if (config.pullbackTarget === 'BOX_OPEN') {
-
-                  limitPrice = result.closedBox.open; // Retorna 100% até a abertura onde o bloco iniciou
-
-                } else if (config.pullbackTarget === 'BOX_50_PCT') {
-
-                  limitPrice = (result.closedBox.open + result.closedBox.close) / 2; // Retorno de 50%
-
-                } else {
-
-                  limitPrice =
-
-                    signalType === 'BUY'
-
-                      ? result.closedBox.close - config.pullbackCustomPoints
-
-                      : result.closedBox.close + config.pullbackCustomPoints;
-
-                }
-
-              }
-
-
-
-              const effectivePrice = isPullbackMode ? limitPrice : tick.price;
-
-              const sl =
-
-                signalType === 'BUY'
-
-                  ? effectivePrice - config.stopLossPoints
-
-                  : effectivePrice + config.stopLossPoints;
-
-              const tp =
-
-                signalType === 'BUY'
-
-                  ? effectivePrice + config.takeProfitPoints
-
-                  : effectivePrice - config.takeProfitPoints;
-
-
-
-              // Aviso na tela + envio à ponte: só quando a ordem REALMENTE entra no livro.
-
-              // Antes ficava depois do setOrders, então disparava mesmo quando um gate
-
-              // bloqueava a criação — com o MT5 conectado seria uma ordem real não autorizada.
-
-              const announceAndDispatchPullback = () => {
-
-                if (isPullbackMode) {
-
-                  setLatestToast({
-
-                    id: `ord-toast-${Date.now()}`,
-
-                    type: signalType,
-
-                    title: `ORDEM LIMITADA POSICIONADA NO RETESTE [${robotTag}]`,
-
-                    description: `Convergência detectada! Aguardando o preço VOLTAR para testar a entrada em ${limitPrice.toLocaleString('pt-BR')} pts.`,
-
-                    chartOnly: true,
-
-                    timestamp: Date.now(),
-
-                  });
-
-                } else {
-
-                  setLatestToast({
-
-                    id: `ord-toast-${Date.now()}`,
-
-                    type: signalType,
-
-                    title: `ORDEM ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} DISPARADA A MERCADO [${robotTag}]`,
-
-                    description: `${result.signalReason} a ${tick.price.toLocaleString('pt-BR')} pts`,
-
-                    chartOnly: true,
-
-                    timestamp: Date.now(),
-
-                  });
-
-                }
+                });
 
 
 
@@ -3480,17 +3264,13 @@ export default function App() {
 
                   type: signalType,
 
-                  isLimit: isPullbackMode,
+                  isLimit: useLimitEntry,
 
-                  limitPrice: isPullbackMode ? limitPrice : undefined,
+                  limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
 
                   contracts: config.contracts,
 
-                  sl: config.stopLossPoints,
-
-                  tp: config.takeProfitPoints,
-
-                  comment: isPullbackMode ? `Reteste ${signalType} ${mt5TagShort}` : `${mt5TagShort} ${signalType}`,
+                  comment: `PIRAMIDE_MAIN_${signalType}_${mt5TagShort}`,
 
                   magic: mainRobotMagic(config),
 
@@ -3498,264 +3278,587 @@ export default function App() {
 
                 });
 
-              };
+              } else {
+
+                // Ordem da Pirâmide (Subadd com TP de 50 pontos)
+
+                const pyramidOrders = openSameSide.filter((o) => o.role === 'PYRAMID');
+
+                const pyramidLevel = pyramidOrders.length + 1;
+
+                // ACUMULAÇÃO C/V: nenhum alvo e nenhum stop por contrato — a única saída é o
+                // sinal oposto. Zero aqui é intencional e é o que a estratégia promete.
+                const isSignalStack = config.strategyMode === 'SIGNAL_STACK';
+                const tpPoints = isSignalStack
+                  ? 0
+                  : config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE'
+                    ? Math.max(config.boxPoints, config.pyramidTpPoints || config.boxPoints)
+                    : (config.pyramidTpPoints || 50);
+
+                // TP/SL são ancorados no preço real de entrada (fechamento ou nível do Limit)
+
+                const entryAnchor = useLimitEntry ? pyrLimitPrice : tick.price;
+
+                const targetTp =
+
+                  signalType === 'BUY' ? entryAnchor + tpPoints : entryAnchor - tpPoints;
+
+                const pyrContracts = config.pyramidContracts || 1;
+
+                // Stop OPCIONAL da pirâmide: 0 = sem stop fixo (saída só pela inversão do fluxo)
+
+                const pyrSlPoints = !isSignalStack && (config.pyramidSlPoints ?? 0) > 0 ? config.pyramidSlPoints : 0;
+
+                const targetSl = pyrSlPoints > 0
+
+                  ? (signalType === 'BUY' ? entryAnchor - pyrSlPoints : entryAnchor + pyrSlPoints)
+
+                  : 0;
 
 
 
-              setOrders((prev) => {
+                const pyrEvt = OrderAuditService.createEvent(
 
-                // Portões do Reteste — os MESMOS da Pirâmide. Este caminho não conferia
+                  'ORDER_DISPATCHED',
 
-                // nada: disparava ordem até com o Robô desligado ou fora da janela.
+                  `Ordem da Pirâmide #${pyramidLevel} (${signalType === 'BUY' ? 'COMPRA' : 'VENDA'}) [Robô ${robotTag}]`,
 
-                if (!config.active && !(isReplayingRef.current && replayOperates)) return prev;
+                  `Nova compra/venda no fechamento do bloco ${signalType === 'BUY' ? 'verde' : 'vermelho'} (${pyrContracts} ctro). ${useLimitEntry ? `Ordem LIMITADA em ${pyrLimitPrice} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}).` : `Entrada a mercado a ${tick.price} pts.`} Alvo TP fixo em +${tpPoints} pts (${targetTp} pts).${pyrSlPoints > 0 ? ` Stop de proteção em ${targetSl} pts (-${pyrSlPoints} pts).` : ' Sem stop fixo (saída por inversão).'}`,
 
-                if (!isWithinTradingWindow(tick.timestamp, config)) return prev;
+                  tick.price,
+
+                  pyrContracts,
+
+                  result.closedBox!.delta
+
+                );
 
 
 
-                // TRAVA FINANCEIRA: meta / perda / limite de trades batidos → para de abrir
+                newOrder = {
 
-                const finLockPullback = sessionFinancialLock(prev, config, sessionStartRef.current);
+                  id: `ord-pyr-${Date.now()}-${pyramidLevel}`,
 
-                if (finLockPullback) {
+                  ticket: Math.floor(100000 + Math.random() * 900000),
 
-                  if (config.closeAllOnFinancialLock) {
+                  timestamp: Date.now(),
 
-                    const hadOpen = prev.some((o) => o.status === 'OPEN' || o.status === 'PENDING_LIMIT');
+                  timeStr: new Date().toTimeString().split(' ')[0],
 
-                    if (hadOpen && mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                  type: signalType,
 
-                      wsRef.current.send(JSON.stringify({
-                        action: 'CLOSE_POSITIONS',
-                        symbol: config.symbol || (asset.activeContract || asset.primarySymbol),
-                        robotMagic: mainRobotMagic(config),
-                      }));
+                  role: 'PYRAMID',
 
-                    }
+                  pyramidLevel,
 
-                    announceFinancialLock(finLockPullback);
+                  entryPrice: entryAnchor,
 
-                    return liquidateForFinancialLock(prev, tick.price, finLockPullback);
+                  limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
+
+                  pendingBoxIndex: useLimitEntry ? result.closedBox!.index : undefined,
+
+                  contracts: pyrContracts,
+
+                  stopLoss: isSignalStack ? 0 : targetSl,
+
+                  takeProfit: isSignalStack ? 0 : targetTp,
+
+                  status: useLimitEntry ? 'PENDING_LIMIT' : 'OPEN',
+
+                  source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
+
+                  magicNumber: mainRobotMagic(config),
+
+                  session_type: (isReplaying || isReplayingRef.current || isSimulating) ? 'REPLAY' : 'DEMO',
+
+                  is_replay: Boolean(isReplaying || isReplayingRef.current || isSimulating),
+
+                  triggerReason: `Pirâmide #${pyramidLevel} ${signalType === 'BUY' ? 'Compra' : 'Venda'} ${robotTag} (+${tpPoints}p TP)`,
+
+                  isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
+
+                  auditTrail: [pyrEvt],
+
+                };
+
+
+
+                setLatestToast({
+
+                  id: `pyr-toast-${Date.now()}`,
+
+                  type: signalType,
+
+                  chartOnly: true,
+
+                  title: useLimitEntry
+
+                    ? `🎯 PIRÂMIDE #${pyramidLevel} LIMIT POSICIONADA [${mt5TagShort}] (+${tpPoints}p TP)`
+
+                    : `🔺 PIRÂMIDE #${pyramidLevel} ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} [${mt5TagShort}] (+${tpPoints}p TP)!`,
+
+                  description: useLimitEntry
+
+                    ? `Aguardando recuo até ${pyrLimitPrice.toLocaleString('pt-BR')} pts (${pyrEntryType === 'BOX_OPEN_LIMIT' ? 'entrada do box' : '50% do box'}). TP em ${targetTp.toLocaleString('pt-BR')} pts.`
+
+                    : `Entrada a ${tick.price.toLocaleString('pt-BR')} pts. Alvo TP em ${targetTp.toLocaleString('pt-BR')} pts (+1 box).`,
+
+                  timestamp: Date.now(),
+
+                });
+
+
+
+                sendEntryToBridgeOnce(tick.timestamp, {
+
+                  action: 'ORDER_SEND',
+
+                  symbol: config.symbol || (asset.activeContract || asset.primarySymbol),
+
+                  type: signalType,
+
+                  isLimit: useLimitEntry,
+
+                  limitPrice: useLimitEntry ? pyrLimitPrice : undefined,
+
+                  contracts: pyrContracts,
+
+                  tp: tpPoints,
+
+                  sl: pyrSlPoints,
+
+                  comment: `PIRAMIDE_SUB_${pyramidLevel}_${mt5TagShort}`,
+
+                  magic: mainRobotMagic(config),
+
+                  timestamp: tick.timestamp,
+
+                });
+
+              }
+
+
+
+              if (newOrder && isReplayingRef.current) {
+                replaySessionOrdersRef.current = [newOrder, ...replaySessionOrdersRef.current];
+              }
+
+              return [newOrder, ...updatedPrev];
+
+            });
+
+          } else {
+
+            // =========================================================================
+
+            // ESTRATÉGIA 2: RETESTE / PULLBACK CLÁSSICO INSTITUCIONAL
+
+            // =========================================================================
+
+            const signalType = result.signal;
+
+            const isPullbackMode = config.entryTriggerType === 'PULLBACK_ENTRY';
+
+
+
+            // Calcula o preço do reteste/pullback na entrada
+
+            let limitPrice = tick.price;
+
+            if (isPullbackMode) {
+
+              if (config.pullbackTarget === 'BOX_OPEN') {
+
+                limitPrice = result.closedBox.open; // Retorna 100% até a abertura onde o bloco iniciou
+
+              } else if (config.pullbackTarget === 'BOX_50_PCT') {
+
+                limitPrice = (result.closedBox.open + result.closedBox.close) / 2; // Retorno de 50%
+
+              } else {
+
+                limitPrice =
+
+                  signalType === 'BUY'
+
+                    ? result.closedBox.close - config.pullbackCustomPoints
+
+                    : result.closedBox.close + config.pullbackCustomPoints;
+
+              }
+
+            }
+
+
+
+            const effectivePrice = isPullbackMode ? limitPrice : tick.price;
+
+            const sl =
+
+              signalType === 'BUY'
+
+                ? effectivePrice - config.stopLossPoints
+
+                : effectivePrice + config.stopLossPoints;
+
+            const tp =
+
+              signalType === 'BUY'
+
+                ? effectivePrice + config.takeProfitPoints
+
+                : effectivePrice - config.takeProfitPoints;
+
+
+
+            // Aviso na tela + envio à ponte: só quando a ordem REALMENTE entra no livro.
+
+            // Antes ficava depois do setOrders, então disparava mesmo quando um gate
+
+            // bloqueava a criação — com o MT5 conectado seria uma ordem real não autorizada.
+
+            const announceAndDispatchPullback = () => {
+
+              if (isPullbackMode) {
+
+                setLatestToast({
+
+                  id: `ord-toast-${Date.now()}`,
+
+                  type: signalType,
+
+                  title: `ORDEM LIMITADA POSICIONADA NO RETESTE [${robotTag}]`,
+
+                  description: `Convergência detectada! Aguardando o preço VOLTAR para testar a entrada em ${limitPrice.toLocaleString('pt-BR')} pts.`,
+
+                  chartOnly: true,
+
+                  timestamp: Date.now(),
+
+                });
+
+              } else {
+
+                setLatestToast({
+
+                  id: `ord-toast-${Date.now()}`,
+
+                  type: signalType,
+
+                  title: `ORDEM ${signalType === 'BUY' ? 'COMPRA' : 'VENDA'} DISPARADA A MERCADO [${robotTag}]`,
+
+                  description: `${result.signalReason} a ${tick.price.toLocaleString('pt-BR')} pts`,
+
+                  chartOnly: true,
+
+                  timestamp: Date.now(),
+
+                });
+
+              }
+
+
+
+              sendEntryToBridgeOnce(tick.timestamp, {
+
+                action: 'ORDER_SEND',
+
+                symbol: config.symbol || (asset.activeContract || asset.primarySymbol),
+
+                type: signalType,
+
+                isLimit: isPullbackMode,
+
+                limitPrice: isPullbackMode ? limitPrice : undefined,
+
+                contracts: config.contracts,
+
+                sl: config.stopLossPoints,
+
+                tp: config.takeProfitPoints,
+
+                comment: isPullbackMode ? `Reteste ${signalType} ${mt5TagShort}` : `${mt5TagShort} ${signalType}`,
+
+                magic: mainRobotMagic(config),
+
+                timestamp: tick.timestamp,
+
+              });
+
+            };
+
+
+
+            setOrders((prev) => {
+
+              // Portões do Reteste — os MESMOS da Pirâmide. Este caminho não conferia
+
+              // nada: disparava ordem até com o Robô desligado ou fora da janela.
+
+              if (!config.active && !(isReplayingRef.current && replayOperates)) return prev;
+
+              if (!isWithinTradingWindow(tick.timestamp, config, isReplayingRef.current)) return prev;
+
+
+
+              // TRAVA FINANCEIRA: meta / perda / limite de trades batidos → para de abrir
+
+              const finLockPullback = sessionFinancialLock(prev, config, sessionStartRef.current);
+
+              if (finLockPullback) {
+
+                if (config.closeAllOnFinancialLock) {
+
+                  const hadOpen = prev.some((o) => o.status === 'OPEN' || o.status === 'PENDING_LIMIT');
+
+                  if (hadOpen && mt5State.status === 'CONNECTED' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+
+                    wsRef.current.send(JSON.stringify({
+                      action: 'CLOSE_POSITIONS',
+                      symbol: config.symbol || (asset.activeContract || asset.primarySymbol),
+                      robotMagic: mainRobotMagic(config),
+                    }));
 
                   }
 
                   announceFinancialLock(finLockPullback);
 
-                  return prev;
+                  return liquidateForFinancialLock(prev, tick.price, finLockPullback);
 
                 }
 
+                announceFinancialLock(finLockPullback);
+
+                return prev;
+
+              }
 
 
-                const currentOpen = prev.filter((o) => o.status === 'OPEN' || o.status === 'PENDING_LIMIT');
+
+              const currentOpen = prev.filter((o) => o.status === 'OPEN' || o.status === 'PENDING_LIMIT');
 
 
 
-                let updatedPrev = prev;
+              let updatedPrev = prev;
 
-                if (config.accountMode === 'HEDGE') {
+              if (config.accountMode === 'HEDGE') {
 
-                  if (config.hedgeOppositeAction === 'CLOSE_OPPOSITE') {
+                if (config.hedgeOppositeAction === 'CLOSE_OPPOSITE') {
 
-                    const oppositeType = signalType === 'BUY' ? 'SELL' : 'BUY';
+                  const oppositeType = signalType === 'BUY' ? 'SELL' : 'BUY';
 
-                    updatedPrev = prev.map((o) => {
-                      if (o.status === 'OPEN' && o.type === oppositeType && isOrderForAsset(o, asset)) {
-                        if (!isPriceSaneForAsset(tick.price, asset) || !isPriceSaneForAsset(o.entryPrice, asset)) {
-                          return o;
-                        }
-
-                        const pts = o.type === 'BUY' ? tick.price - o.entryPrice : o.entryPrice - tick.price;
-
-                        return {
-                          ...o,
-                          status: 'CLOSED_MANUAL' as const,
-                          exitPrice: tick.price,
-                          pointsResult: pts,
-                          financialResult: pointsToBRL(pts, o.contracts, asset),
-                        };
+                  updatedPrev = prev.map((o) => {
+                    if (o.status === 'OPEN' && o.type === oppositeType && isOrderForAsset(o, asset)) {
+                      if (!isPriceSaneForAsset(tick.price, asset) || !isPriceSaneForAsset(o.entryPrice, asset)) {
+                        return o;
                       }
-                      return o;
-                    });
 
-                  } else if (config.hedgeOppositeAction === 'IGNORE_NEW') {
+                      const pts = o.type === 'BUY' ? tick.price - o.entryPrice : o.entryPrice - tick.price;
 
-                    const oppositeType = signalType === 'BUY' ? 'SELL' : 'BUY';
-
-                    if (currentOpen.some((o) => o.type === oppositeType && o.status === 'OPEN')) {
-
-                      return prev;
-
+                      return {
+                        ...o,
+                        status: 'CLOSED_MANUAL' as const,
+                        exitPrice: tick.price,
+                        pointsResult: pts,
+                        financialResult: pointsToBRL(pts, o.contracts, asset),
+                      };
                     }
+                    return o;
+                  });
+
+                } else if (config.hedgeOppositeAction === 'IGNORE_NEW') {
+
+                  const oppositeType = signalType === 'BUY' ? 'SELL' : 'BUY';
+
+                  if (currentOpen.some((o) => o.type === oppositeType && o.status === 'OPEN')) {
+
+                    return prev;
 
                   }
-
-
-
-                  if (currentOpen.filter((o) => o.status === 'OPEN').length >= config.maxSimultaneousPositions) {
-
-                    return updatedPrev;
-
-                  }
-
-
-
-                  const initialAuditEvt = OrderAuditService.createEvent(
-
-                    'ORDER_DISPATCHED',
-
-                    isPullbackMode ? 'Ordem Limitada Posicionada no Reteste' : 'Ordem a Mercado Disparada',
-
-                    isPullbackMode
-
-                      ? `Aguardando pullback de reteste na abertura do box em ${limitPrice} pts. Sinal: ${result.signalReason}`
-
-                      : `Execução imediata a mercado em ${effectivePrice} pts. Sinal: ${result.signalReason}`,
-
-                    isPullbackMode ? limitPrice : effectivePrice,
-
-                    config.contracts,
-
-                    result.closedBox!.delta
-
-                  );
-
-
-
-                  const newOrder: TradeOrder = {
-
-                    id: `ord-${Date.now()}`,
-
-                    ticket: Math.floor(100000 + Math.random() * 900000),
-
-                    timestamp: Date.now(),
-
-                    timeStr: new Date().toTimeString().split(' ')[0],
-
-                    type: signalType,
-
-                    entryPrice: effectivePrice,
-
-                    limitPrice: isPullbackMode ? limitPrice : undefined,
-
-                    pendingBoxIndex: result.closedBox!.index,
-
-                    contracts: config.contracts,
-
-                    stopLoss: sl,
-
-                    takeProfit: tp,
-
-                    status: isPullbackMode ? 'PENDING_LIMIT' : 'OPEN',
-
-                    triggerReason: isPullbackMode
-
-                      ? `${result.signalReason} [Aguardando Reteste em ${limitPrice.toLocaleString('pt-BR')} pts]`
-
-                      : `${result.signalReason} [MERCADO]`,
-
-                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
-
-                    source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
-
-                    magicNumber: mainRobotMagic(config),
-
-                    auditTrail: [initialAuditEvt],
-
-                  };
-
-
-
-                  announceAndDispatchPullback();
-
-                  return [newOrder, ...updatedPrev];
-
-                } else {
-
-                  if (currentOpen.length > 0) return prev;
-
-
-
-                  const initialAuditEvt = OrderAuditService.createEvent(
-
-                    'ORDER_DISPATCHED',
-
-                    isPullbackMode ? 'Ordem Limitada Posicionada no Reteste' : 'Ordem a Mercado Disparada',
-
-                    isPullbackMode
-
-                      ? `Aguardando pullback de reteste na abertura do box em ${limitPrice} pts. Sinal: ${result.signalReason}`
-
-                      : `Execução imediata a mercado em ${effectivePrice} pts. Sinal: ${result.signalReason}`,
-
-                    isPullbackMode ? limitPrice : effectivePrice,
-
-                    config.contracts,
-
-                    result.closedBox!.delta
-
-                  );
-
-
-
-                  const newOrder: TradeOrder = {
-
-                    id: `ord-${Date.now()}`,
-
-                    ticket: Math.floor(100000 + Math.random() * 900000),
-
-                    timestamp: Date.now(),
-
-                    timeStr: new Date().toTimeString().split(' ')[0],
-
-                    type: signalType,
-
-                    entryPrice: effectivePrice,
-
-                    limitPrice: isPullbackMode ? limitPrice : undefined,
-
-                    pendingBoxIndex: result.closedBox!.index,
-
-                    contracts: config.contracts,
-
-                    stopLoss: sl,
-
-                    takeProfit: tp,
-
-                    status: isPullbackMode ? 'PENDING_LIMIT' : 'OPEN',
-
-                    triggerReason: isPullbackMode
-
-                      ? `${result.signalReason} [Aguardando Retorno na Entrada]`
-
-                      : `${result.signalReason}`,
-
-                    isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
-
-                    source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
-
-                    magicNumber: mainRobotMagic(config),
-
-                    auditTrail: [initialAuditEvt],
-
-                  };
-
-
-
-                  announceAndDispatchPullback();
-
-                  return [newOrder, ...prev];
 
                 }
 
-              });
 
-            }
+
+                if (currentOpen.filter((o) => o.status === 'OPEN').length >= config.maxSimultaneousPositions) {
+
+                  return updatedPrev;
+
+                }
+
+
+
+                const initialAuditEvt = OrderAuditService.createEvent(
+
+                  'ORDER_DISPATCHED',
+
+                  isPullbackMode ? 'Ordem Limitada Posicionada no Reteste' : 'Ordem a Mercado Disparada',
+
+                  isPullbackMode
+
+                    ? `Aguardando pullback de reteste na abertura do box em ${limitPrice} pts. Sinal: ${result.signalReason}`
+
+                    : `Execução imediata a mercado em ${effectivePrice} pts. Sinal: ${result.signalReason}`,
+
+                  isPullbackMode ? limitPrice : effectivePrice,
+
+                  config.contracts,
+
+                  result.closedBox!.delta
+
+                );
+
+
+
+                const newOrder: TradeOrder = {
+
+                  id: `ord-${Date.now()}`,
+
+                  ticket: Math.floor(100000 + Math.random() * 900000),
+
+                  timestamp: Date.now(),
+
+                  timeStr: new Date().toTimeString().split(' ')[0],
+
+                  type: signalType,
+
+                  entryPrice: effectivePrice,
+
+                  limitPrice: isPullbackMode ? limitPrice : undefined,
+
+                  pendingBoxIndex: result.closedBox!.index,
+
+                  contracts: config.contracts,
+
+                  stopLoss: sl,
+
+                  takeProfit: tp,
+
+                  status: isPullbackMode ? 'PENDING_LIMIT' : 'OPEN',
+
+                  triggerReason: isPullbackMode
+
+                    ? `${result.signalReason} [Aguardando Reteste em ${limitPrice.toLocaleString('pt-BR')} pts]`
+
+                    : `${result.signalReason} [MERCADO]`,
+
+                  isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
+
+                  session_type: (isReplaying || isReplayingRef.current || isSimulating) ? 'REPLAY' : 'DEMO',
+
+                  is_replay: Boolean(isReplaying || isReplayingRef.current || isSimulating),
+
+                  source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
+
+                  magicNumber: mainRobotMagic(config),
+
+                  auditTrail: [initialAuditEvt],
+
+                };
+
+
+
+                announceAndDispatchPullback();
+
+                if (newOrder && isReplayingRef.current) {
+                replaySessionOrdersRef.current = [newOrder, ...replaySessionOrdersRef.current];
+              }
+
+              return [newOrder, ...updatedPrev];
+
+              } else {
+
+                if (currentOpen.length > 0) return prev;
+
+
+
+                const initialAuditEvt = OrderAuditService.createEvent(
+
+                  'ORDER_DISPATCHED',
+
+                  isPullbackMode ? 'Ordem Limitada Posicionada no Reteste' : 'Ordem a Mercado Disparada',
+
+                  isPullbackMode
+
+                    ? `Aguardando pullback de reteste na abertura do box em ${limitPrice} pts. Sinal: ${result.signalReason}`
+
+                    : `Execução imediata a mercado em ${effectivePrice} pts. Sinal: ${result.signalReason}`,
+
+                  isPullbackMode ? limitPrice : effectivePrice,
+
+                  config.contracts,
+
+                  result.closedBox!.delta
+
+                );
+
+
+
+                const newOrder: TradeOrder = {
+
+                  id: `ord-${Date.now()}`,
+
+                  ticket: Math.floor(100000 + Math.random() * 900000),
+
+                  timestamp: Date.now(),
+
+                  timeStr: new Date().toTimeString().split(' ')[0],
+
+                  type: signalType,
+
+                  entryPrice: effectivePrice,
+
+                  limitPrice: isPullbackMode ? limitPrice : undefined,
+
+                  pendingBoxIndex: result.closedBox!.index,
+
+                  contracts: config.contracts,
+
+                  stopLoss: sl,
+
+                  takeProfit: tp,
+
+                  status: isPullbackMode ? 'PENDING_LIMIT' : 'OPEN',
+
+                  triggerReason: isPullbackMode
+
+                    ? `${result.signalReason} [Aguardando Retorno na Entrada]`
+
+                    : `${result.signalReason}`,
+
+                  isRealMT5: mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current,
+
+                  session_type: (isReplaying || isReplayingRef.current || isSimulating) ? 'REPLAY' : 'DEMO',
+
+                  is_replay: Boolean(isReplaying || isReplayingRef.current || isSimulating),
+
+                  source: mt5State.status === 'CONNECTED' ? 'MT5_LIVE' : 'ROBOT_EA',
+
+                  magicNumber: mainRobotMagic(config),
+
+                  auditTrail: [initialAuditEvt],
+
+                };
+
+
+
+                announceAndDispatchPullback();
+
+                if (newOrder && isReplayingRef.current) {
+                  replaySessionOrdersRef.current = [newOrder, ...replaySessionOrdersRef.current];
+                }
+
+                return [newOrder, ...prev];
+
+              }
+
+            });
 
           }
 
         }
+
+      }
 
 
 
@@ -4118,11 +4221,9 @@ export default function App() {
 
                   chartOnly: true,
 
-                  description: `${partialCtros} contrato(s) realizado(s) com lucro de R$ ${partialFin.toFixed(2)}. ${
+                  description: `${partialCtros} contrato(s) realizado(s) com lucro de R$ ${partialFin.toFixed(2)}. ${config.moveStopToBreakevenOnPartial ? 'Stop Loss movido para o Breakeven protegido!' : ''
 
-                    config.moveStopToBreakevenOnPartial ? 'Stop Loss movido para o Breakeven protegido!' : ''
-
-                  }`,
+                    }`,
 
                   timestamp: Date.now(),
 
@@ -4364,17 +4465,15 @@ export default function App() {
 
                   : `Take Profit Atingido (+${points} pts)`,
 
-                `Alvo alcançado e liquidado a ${ord.takeProfit} pts. Lucro: R$ ${fin.toFixed(2)}. ${
+                `Alvo alcançado e liquidado a ${ord.takeProfit} pts. Lucro: R$ ${fin.toFixed(2)}. ${isPyr
 
-                  isPyr
+                  ? protectMainOnBE
 
-                    ? protectMainOnBE
+                    ? 'Entrada principal segue surfando com o stop protegido no breakeven.'
 
-                      ? 'Entrada principal segue surfando com o stop protegido no breakeven.'
+                    : 'A entrada principal continua aberta surfando a perna!'
 
-                      : 'A entrada principal continua aberta surfando a perna!'
-
-                    : ''
+                  : ''
 
                 }`,
 
@@ -4396,9 +4495,7 @@ export default function App() {
 
                 chartOnly: true,
 
-                description: `${isPyr ? `Ordem da pirâmide #${ord.pyramidLevel || 1}` : 'Operação'} liquidada com lucro de R$ ${fin.toFixed(2)}. ${
-
-                  isPyr
+                description: `${isPyr ? `Ordem da pirâmide #${ord.pyramidLevel || 1}` : 'Operação'} liquidada com lucro de R$ ${fin.toFixed(2)}. ${isPyr
 
                     ? config.moveMainToBreakevenOnPyramidTp
 
@@ -4408,7 +4505,7 @@ export default function App() {
 
                     : ''
 
-                }`,
+                  }`,
 
                 timestamp: Date.now(),
 
@@ -4668,6 +4765,13 @@ export default function App() {
 
 
 
+        if (isReplayingRef.current && changed) {
+          replaySessionOrdersRef.current = replaySessionOrdersRef.current.map((ro) => {
+            const match = updated.find((u) => u.id === ro.id);
+            return match || ro;
+          });
+        }
+
         return changed ? updated : prevOrders;
 
       });
@@ -4722,7 +4826,7 @@ export default function App() {
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         try {
           wsRef.current.send(JSON.stringify({ action: 'PING', timestamp: Date.now() }));
-        } catch {}
+        } catch { }
       }
     }, 4000);
 
@@ -4751,7 +4855,7 @@ export default function App() {
             type: 'MT5_CONNECT_SYNC',
             action: 'DISCONNECT'
           });
-        } catch {}
+        } catch { }
       }
       if (wsRef.current) {
         const oldWs = wsRef.current;
@@ -4760,7 +4864,7 @@ export default function App() {
         oldWs.onmessage = null;
         oldWs.onerror = null;
         oldWs.onclose = null;
-        try { oldWs.close(1000, 'User disconnect'); } catch {}
+        try { oldWs.close(1000, 'User disconnect'); } catch { }
       }
       setMt5State({ status: 'DISCONNECTED' });
       addConnectionLog('INFO', 'WEBSOCKET', 'Desconexão manual solicitada pelo operador.');
@@ -4778,7 +4882,7 @@ export default function App() {
           type: 'MT5_CONNECT_SYNC',
           action: 'CONNECT'
         });
-      } catch {}
+      } catch { }
     }
 
     // Limpa qualquer socket residual antes de criar um novo
@@ -4789,7 +4893,7 @@ export default function App() {
       staleWs.onmessage = null;
       staleWs.onerror = null;
       staleWs.onclose = null;
-      try { staleWs.close(); } catch {}
+      try { staleWs.close(); } catch { }
     }
 
     userDisconnectedRef.current = false;
@@ -4807,7 +4911,7 @@ export default function App() {
     addConnectionLog('INFO', 'WEBSOCKET', `Iniciando conexão WebSocket com ${wsUrl}...`);
 
     try {
-      syncBridgeTokenWithServer().catch(() => {});
+      syncBridgeTokenWithServer().catch(() => { });
       const socket = new WebSocket(wsUrl);
       wsRef.current = socket;
 
@@ -4838,7 +4942,7 @@ export default function App() {
           }
           // Backfill inicial do ativo já é enviado automaticamente na resposta do AUTH pelo backend.
           socket.send(JSON.stringify({ action: 'LIST_LOCAL_PREGOES', symbol: chartSymbolFor(asset) }));
-        } catch {}
+        } catch { }
 
         setMt5State({
           status: 'CONNECTED',
@@ -5087,7 +5191,7 @@ export default function App() {
                   equity: payload.data.equity,
                   floatingProfit: payload.data.floatingProfit,
                 });
-              } catch {}
+              } catch { }
             }
 
             // Sincroniza posições reais do MetaTrader 5 diretamente na boleta e no gráfico
@@ -5189,10 +5293,10 @@ export default function App() {
                   if (existingIdx < 0) {
                     existingIdx = updated.findIndex(
                       (o) => (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') &&
-                             (!o.ticket || o.ticket < 1000000) &&
-                             o.type === pos.type &&
-                             (!o.magicNumber || !pos.magic || Number(o.magicNumber) === Number(pos.magic)) &&
-                             isOrderForAsset(o, curActiveAsset)
+                        (!o.ticket || o.ticket < 1000000) &&
+                        o.type === pos.type &&
+                        (!o.magicNumber || !pos.magic || Number(o.magicNumber) === Number(pos.magic)) &&
+                        isOrderForAsset(o, curActiveAsset)
                     );
                   }
 
@@ -5302,7 +5406,7 @@ export default function App() {
             setReplayOperates(armed);
             try {
               saasChannelRef.current?.postMessage({ type: 'ROBOT_ARMED_SYNC', armed });
-            } catch {}
+            } catch { }
 
             setLatestToast({
 
@@ -5645,7 +5749,7 @@ export default function App() {
             const bfSym = String(payload.symbol || '').toUpperCase();
             const bfAssetSpec = resolveAsset(bfSym);
             const bfAssetId = bfAssetSpec.id;
-            
+
             // Determina os pontos do box com sanitização rigorosa por ativo (evita contaminação de 50 pts no WDO)
             let effectiveBoxPoints = Number(payload.data?.boxPoints);
             if (!effectiveBoxPoints || (bfAssetId === 'WDO' && effectiveBoxPoints > 15) || (bfAssetId === 'WIN' && effectiveBoxPoints < 10)) {
@@ -5820,7 +5924,7 @@ export default function App() {
               });
               try {
                 OrderAuditService.saveIntradayOrders(updated, curActiveAsset.id);
-              } catch {}
+              } catch { }
               return updated;
             });
             if (closedSide === 'BUY' || !closedSide || closedSide === 'ALL') {
@@ -5907,7 +6011,7 @@ export default function App() {
                   equity: payload.data.equity,
                   floatingProfit: payload.data.floatingProfit,
                 });
-              } catch {}
+              } catch { }
             }
 
             // Sincroniza posições vivas a cada pulso de equity broadcast (atualiza boleta e caixas)
@@ -5999,9 +6103,9 @@ export default function App() {
                   if (existingIdx < 0) {
                     existingIdx = updated.findIndex(
                       (o) => (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') &&
-                             (!o.ticket || o.ticket < 1000000) &&
-                             o.type === pos.type &&
-                             isOrderForAsset(o, curActiveAsset)
+                        (!o.ticket || o.ticket < 1000000) &&
+                        o.type === pos.type &&
+                        isOrderForAsset(o, curActiveAsset)
                     );
                   }
 
@@ -6071,8 +6175,8 @@ export default function App() {
             const listaPonte: LocalPregao[] = Array.isArray(raw)
               ? raw
               : (raw?.symbols && raw.symbols[chartSymbolFor(asset)])
-              ? raw.symbols[chartSymbolFor(asset)]
-              : (raw?.symbols ? (Object.values(raw.symbols).flat() as LocalPregao[]) : []);
+                ? raw.symbols[chartSymbolFor(asset)]
+                : (raw?.symbols ? (Object.values(raw.symbols).flat() as LocalPregao[]) : []);
 
             if (listaPonte.length > 0) {
               setLocalPregoes((atual) => mesclarPregoes(atual, listaPonte));
@@ -6333,7 +6437,7 @@ export default function App() {
         );
 
         if (event && event.code === 4001) {
-          syncBridgeTokenWithServer().catch(() => {});
+          syncBridgeTokenWithServer().catch(() => { });
         }
         setMt5State((prev) => ({ ...prev, status: 'DISCONNECTED', bridgeAuthOk: undefined, bridgeArmed: undefined, bridgeLegacy: undefined }));
       };
@@ -6469,7 +6573,7 @@ export default function App() {
           assetId: asset.id,
           symbol: chartSymbolFor(asset),
         });
-      } catch {}
+      } catch { }
     }
 
     if (!isRemoteSync && patch.boxPoints !== undefined && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -6553,13 +6657,13 @@ export default function App() {
 
         : config.takeProfitPoints > 0
 
-        ? config.takeProfitPoints
+          ? config.takeProfitPoints
 
-        : role === 'PYRAMID'
+          : role === 'PYRAMID'
 
-        ? config.pyramidTpPoints || 50
+            ? config.pyramidTpPoints || 50
 
-        : 0;
+            : 0;
 
       const tp = tpPts > 0 ? (type === 'BUY' ? entryPrice + tpPts : entryPrice - tpPts) : 0;
 
@@ -7079,7 +7183,7 @@ export default function App() {
         });
         try {
           OrderAuditService.saveIntradayOrders(updated, asset.id);
-        } catch {}
+        } catch { }
         return updated;
       });
     }
@@ -7324,9 +7428,9 @@ export default function App() {
 
         : s === 'range'
 
-        ? `Range ${rangePoints} pts`
+          ? `Range ${rangePoints} pts`
 
-        : `Tempo ${timeframeSec}s`;
+          : `Tempo ${timeframeSec}s`;
 
     const hasOpen = orders.some((o) => o.status === 'OPEN' || o.status === 'PENDING_LIMIT');
 
@@ -7414,146 +7518,11 @@ export default function App() {
   // desta rodada no ledger (o livro real usa Date.now(); sombra e coletor entram por snapshot).
 
   const roundStartTsRef = useRef<number>(0);
+  const completedReplayOrdersRef = useRef<TradeOrder[]>([]);
 
-  useEffect(() => {
-
-    if (isReplaying) return;
-
-    const meta = pendingReplayMetaRef.current;
-
-    if (!meta) return;
-
-    pendingReplayMetaRef.current = null;
-
-    // finish() e este efeito caem no MESMO batch do React: aqui `orders` já é o estado final
-
-    // da corrida, incluindo os ticks do último passo (sem isso o resumo ficaria um passo atrás).
-
-    const closedRun = orders.filter(
-
-      (o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT'
-
-    );
-
-    setLastReplay({
-
-      ...meta,
-
-      pnl: closedRun.reduce((acc, o) => acc + (o.financialResult || 0), 0),
-
-      trades: closedRun.length,
-
-      openCount: orders.filter((o) => o.status === 'OPEN' || o.status === 'PENDING_LIMIT').length,
-
-    });
-
-    // LEDGER DE RODADAS (Raio-X): congela ESTA corrida como um registro reauditável, somando as
-
-    // ações das QUATRO automações que participaram (robô real + boleta + MT5 no livro real, Robô 2
-
-    // na sombra e as 6 séries no coletor). Persiste em localStorage, sobrevive a F5 e exporta CSV.
-
-    try {
-
-      const shadowSnap = shadowRobotService.getSnapshot();
-
-      const collectorSnap = seriesCollectorService.getSnapshot();
-
-      const now = Date.now();
-
-      const round = buildRound({
-
-        startedAt: roundStartTsRef.current || now,
-
-        finishedAt: now,
-
-        roundStartTs: roundStartTsRef.current || now,
-
-        meta,
-
-        assetId: asset.id,
-
-        assetSymbol: asset.primarySymbol,
-
-        boxLabel: renkoScaleLabel(config.boxPoints, asset),
-
-        strategyName: activeStrategyName,
-
-        strategyId: config.strategyId ?? null,
-
-        // Com MT5 conectado os ticks ao vivo também alimentam sombra e coletor → rodada 'mista'
-
-        // (a tela avisa, em vez de atribuir a atividade ao vivo silenciosamente ao replay).
-
-        liveMix: mt5State.status === 'CONNECTED',
-
-        realOrders: orders,
-
-        shadowTrades: shadowSnap.trades,
-
-        collectorTrades: (Object.keys(collectorSnap.series) as SeriesKey[]).map((k) => ({
-
-          series: k,
-
-          trades: collectorSnap.series[k].trades,
-
-        })),
-
-      });
-
-      roundAuditService.record(round);
-
-      // Gravação contínua no histórico permanente de Replays
-      const closedOrdersForReplay = orders.filter((o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT');
-      if (closedOrdersForReplay.length > 0 || meta.operated) {
-        const metrics = ReplayHistoryService.computeMetrics(orders, asset.id);
-        ReplayHistoryService.saveSession({
-          assetId: asset.id,
-          symbol: asset.primarySymbol,
-          strategyName: activeStrategyName || config.profileName || 'Estratégia Renko 10R',
-          strategyMode: config.strategyMode,
-          entryTriggerType: config.entryTriggerType || 'MARKET_ON_CLOSE',
-          pullbackTarget: config.pullbackTarget,
-          pullbackCustomPoints: config.pullbackCustomPoints,
-          antiClimaxFilterEnabled: config.antiClimaxFilterEnabled,
-          boxPoints: config.boxPoints,
-          totalTicks: meta.tickCount || 0,
-          totalTrades: metrics.totalTrades,
-          wins: metrics.wins,
-          losses: metrics.losses,
-          flips: metrics.flips,
-          winRate: metrics.winRate,
-          profitFactor: metrics.profitFactor,
-          totalPoints: metrics.totalPoints,
-          totalFinancial: metrics.totalFinancial,
-          maxDrawdownPoints: metrics.maxDrawdownPoints,
-          maxDrawdownFinancial: metrics.maxDrawdownFinancial,
-          orders: [...orders],
-        });
-
-        // Atualiza o PnL acumulado no painel de estratégias do ativo correspondente
-        const totalRunPnl = closedOrdersForReplay.reduce((acc, o) => acc + (o.financialResult || 0), 0);
-        setAssetStrategies((prev) => {
-          const k = toAssetKey(asset.id);
-          const list = prev[k] || [];
-          const activeIdx = list.findIndex((s) => s.isActive);
-          const targetIdx = activeIdx >= 0 ? activeIdx : 0;
-          const nextList = list.map((s, idx) =>
-            idx === targetIdx ? { ...s, pnl: s.pnl + totalRunPnl, trades: s.trades + closedOrdersForReplay.length } : s
-          );
-          return { ...prev, [k]: nextList };
-        });
-      }
-
-    } catch {
-
-      // Ledger é anexo de auditoria: uma falha aqui jamais pode quebrar o fim do replay na tela.
-
-    }
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-
-  }, [isReplaying]);
+  // O fechamento, auditoria e gravação contínua do replay ocorrem de forma 100% síncrona
+  // e imediata dentro da função finish() em handleReplayHistory, eliminando dependências
+  // de ciclo de vida assíncrono ou perda de snapshot ao pausar.
 
 
 
@@ -7714,9 +7683,9 @@ export default function App() {
 
             : sufficiency.verdict === 'VOLUME_BAIXO'
 
-            ? `Atenção: ${Math.round(sufficiency.zeroVolumePct * 100)}% dos ticks reais chegaram sem volume (fluxo parcialmente comprometido).`
+              ? `Atenção: ${Math.round(sufficiency.zeroVolumePct * 100)}% dos ticks reais chegaram sem volume (fluxo parcialmente comprometido).`
 
-            : undefined;
+              : undefined;
 
         return {
 
@@ -7897,11 +7866,11 @@ export default function App() {
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         try {
           wsRef.current.send(JSON.stringify({ action: 'REPLAY_SPEED_SYNC', speed: spd }));
-        } catch {}
+        } catch { }
       }
       try {
         saasChannelRef.current?.postMessage({ type: 'REPLAY_SPEED_SYNC', speed: spd });
-      } catch {}
+      } catch { }
     }
   };
 
@@ -7911,11 +7880,11 @@ export default function App() {
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         try {
           wsRef.current.send(JSON.stringify({ action: 'REPLAY_DAYS_SYNC', days }));
-        } catch {}
+        } catch { }
       }
       try {
         saasChannelRef.current?.postMessage({ type: 'REPLAY_DAYS_SYNC', days });
-      } catch {}
+      } catch { }
     }
   };
 
@@ -7945,6 +7914,7 @@ export default function App() {
     setLastReplay(null);
     OrderAuditService.clearIntradayAudit(asset.id);
     setOrders([]);
+    replaySessionOrdersRef.current = [];
     shadowRobotService.resetBook();
     directionalRobots.buy.resetBook();
     directionalRobots.sell.resetBook();
@@ -7976,8 +7946,8 @@ export default function App() {
       description: isSyntheticRun
         ? `Gerando mercado estocástico calibrado para ${asset.label} com Seed #${seedForRun}.`
         : operate
-        ? 'Preparando dados do pregão e ligando simulação (paper trading com confluência de fluxo)...'
-        : 'Carregando dados históricos para reprodução no gráfico e indicador de fluxo.',
+          ? 'Preparando dados do pregão e ligando simulação (paper trading com confluência de fluxo)...'
+          : 'Carregando dados históricos para reprodução no gráfico e indicador de fluxo.',
       timestamp: Date.now(),
     });
 
@@ -7996,7 +7966,7 @@ export default function App() {
             senderId: tabSessionIdRef.current
           }));
         }
-      } catch {}
+      } catch { }
       try {
         saasChannelRef.current?.postMessage({
           type: 'REPLAY_START_SYNC',
@@ -8007,7 +7977,7 @@ export default function App() {
           dayKey: dayKeyOverride,
           senderId: tabSessionIdRef.current
         });
-      } catch {}
+      } catch { }
     }
 
     setReplayProgress(0);
@@ -8140,9 +8110,9 @@ export default function App() {
 
           : timeframeSec < 3600
 
-          ? `${Math.round(timeframeSec / 60)}min`
+            ? `${Math.round(timeframeSec / 60)}min`
 
-          : `${Math.round(timeframeSec / 3600)}h`;
+            : `${Math.round(timeframeSec / 3600)}h`;
 
       const renkoScale = renkoScaleLabel(config.boxPoints, asset);
 
@@ -8336,10 +8306,10 @@ export default function App() {
       // Em 2x, 3x, 5x, 10x: acelera o avanço para análise ágil e instantânea.
       const isDense = replayTicks > 25000;
       const paceFor = (s: number) => {
-        // FRAÇÕES: 0,5x entrega 1 tick a cada 2 passos e 0,25x 1 a cada 4 — mais devagar que
-        // o passo base sem inventar espera artificial no laço.
+        // FRAÇÕES: 0,5x entrega 1 tick a cada 60ms e 0,25x a cada 120ms
+        // SEM DESCARTAR NENHUM TICK — cada tick é processado fielmente.
         if (s <= 0.5) {
-          return { speed: s, stepMs: 40, chunk: s <= 0.25 ? 1 : 1, divisor: s <= 0.25 ? 4 : 2 };
+          return { speed: s, stepMs: s <= 0.25 ? 120 : 60, chunk: 1, divisor: 1 };
         }
         const speed = Math.max(1, Math.min(10, Math.round(s)));
         if (speed === 1) {
@@ -8394,41 +8364,134 @@ export default function App() {
         // liquida a mercado no preço final para consolidar o PnL sem deixar posições soltas
         const lastTick = ticks[Math.max(0, Math.min(cursor - 1, ticks.length - 1))];
         const finalPrice = lastTick ? lastTick.price : currentPrice;
-        setOrders((prev) =>
-          prev.map((o) => {
-            if ((o.status === 'OPEN' || o.status === 'PENDING_LIMIT') && isOrderForAsset(o, asset)) {
-              const safeFinal = isPriceSaneForAsset(finalPrice, asset) ? finalPrice : (isPriceSaneForAsset(o.entryPrice, asset) ? o.entryPrice : asset.basePrice);
-              const pts = isPriceSaneForAsset(o.entryPrice, asset) ? (o.type === 'BUY' ? safeFinal - o.entryPrice : o.entryPrice - safeFinal) : 0;
-              const rc = o.remainingContracts ?? o.contracts ?? 1;
-              const fin = pointsToBRL(pts, rc, asset) + (o.partialFinancial || 0);
-              const closeEvt = OrderAuditService.createEvent(
-                'DAY_CLOSE_FORCED',
-                `Encerramento do Replay (${pts >= 0 ? '+' : ''}${pts} pts)`,
-                `Ordem liquidada a mercado no preço de fechamento do replay (${finalPrice} pts) · R$ ${fin.toFixed(2)}`,
-                finalPrice,
-                rc
-              );
-              return {
-                ...o,
-                status: 'CLOSED_MANUAL' as const,
-                exitPrice: finalPrice,
-                exitTimestamp: Date.now(),
-                exitTimeStr: new Date().toTimeString().split(' ')[0],
-                exitReason: 'DAY_CLOSE' as const,
-                pointsResult: pts,
-                financialResult: fin,
-                auditTrail: o.auditTrail ? [...o.auditTrail, closeEvt] : [closeEvt],
-              };
-            }
-            return o;
-          })
-        );
+
+        replaySessionOrdersRef.current = replaySessionOrdersRef.current.map((o) => {
+          if ((o.status === 'OPEN' || o.status === 'PENDING_LIMIT') && isOrderForAsset(o, asset)) {
+            const safeFinal = isPriceSaneForAsset(finalPrice, asset) ? finalPrice : (isPriceSaneForAsset(o.entryPrice, asset) ? o.entryPrice : asset.basePrice);
+            const pts = isPriceSaneForAsset(o.entryPrice, asset) ? (o.type === 'BUY' ? safeFinal - o.entryPrice : o.entryPrice - safeFinal) : 0;
+            const rc = o.remainingContracts ?? o.contracts ?? 1;
+            const fin = pointsToBRL(pts, rc, asset) + (o.partialFinancial || 0);
+            const closeEvt = OrderAuditService.createEvent(
+              'DAY_CLOSE_FORCED',
+              `Encerramento do Replay (${pts >= 0 ? '+' : ''}${pts} pts)`,
+              `Ordem liquidada a mercado no preço de fechamento do replay (${finalPrice} pts) · R$ ${fin.toFixed(2)}`,
+              finalPrice,
+              rc
+            );
+            return {
+              ...o,
+              status: 'CLOSED_MANUAL' as const,
+              exitPrice: finalPrice,
+              exitTimestamp: Date.now(),
+              exitTimeStr: new Date().toTimeString().split(' ')[0],
+              exitReason: 'DAY_CLOSE' as const,
+              pointsResult: pts,
+              financialResult: fin,
+              auditTrail: o.auditTrail ? [...o.auditTrail, closeEvt] : [closeEvt],
+            };
+          }
+          return o;
+        });
+
+        const finalOrders = [...replaySessionOrdersRef.current];
+
+        setOrders((prev) => {
+          // Isolamento de sessão: limpa ordens simuladas de replay para a sessão DEMO retornar sem contaminação
+          return prev.filter((o) => (o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY')) !== 'REPLAY' && o.isRealMT5);
+        });
+
+        const pregaoDateStr = targetDayToUse && targetDayToUse !== 'synthetic' ? targetDayToUse.split('-').reverse().join('/') : undefined;
+        const closedOrdersForReplay = finalOrders.filter((o) => o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT');
+        const metrics = ReplayHistoryService.computeMetrics(finalOrders, asset.id);
+
+        try {
+          ReplayHistoryService.saveSession({
+            assetId: asset.id,
+            symbol: asset.primarySymbol,
+            strategyName: activeStrategyName || config.profileName || 'Estratégia Renko',
+            strategyMode: config.strategyMode,
+            entryTriggerType: config.entryTriggerType || 'MARKET_ON_CLOSE',
+            pullbackTarget: config.pullbackTarget,
+            pullbackCustomPoints: config.pullbackCustomPoints,
+            antiClimaxFilterEnabled: config.antiClimaxFilterEnabled,
+            boxPoints: config.boxPoints,
+            totalTicks: cursor,
+            totalTrades: metrics.totalTrades,
+            wins: metrics.wins,
+            losses: metrics.losses,
+            flips: metrics.flips,
+            winRate: metrics.winRate,
+            profitFactor: metrics.profitFactor,
+            totalPoints: metrics.totalPoints,
+            totalFinancial: metrics.totalFinancial,
+            maxDrawdownPoints: metrics.maxDrawdownPoints,
+            maxDrawdownFinancial: metrics.maxDrawdownFinancial,
+            orders: [...finalOrders],
+          });
+
+          // Notifica os componentes imediatamente via evento para atualizar em tempo real
+          window.dispatchEvent(new CustomEvent('replay_history_updated'));
+
+          const totalRunPnl = closedOrdersForReplay.reduce((acc, o) => acc + (o.financialResult || 0), 0);
+          setAssetStrategies((prev) => {
+            const k = toAssetKey(asset.id);
+            const list = prev[k] || [];
+            const activeIdx = list.findIndex((s) => s.isActive);
+            const targetIdx = activeIdx >= 0 ? activeIdx : 0;
+            const nextList = list.map((s, idx) =>
+              idx === targetIdx ? { ...s, pnl: s.pnl + totalRunPnl, trades: s.trades + closedOrdersForReplay.length } : s
+            );
+            return { ...prev, [k]: nextList };
+          });
+
+          const shadowSnap = shadowRobotService.getSnapshot();
+          const collectorSnap = seriesCollectorService.getSnapshot();
+          const now = Date.now();
+          const round = buildRound({
+            startedAt: roundStartTsRef.current || now,
+            finishedAt: now,
+            roundStartTs: roundStartTsRef.current || now,
+            meta: {
+              days: replayTargetDays,
+              speed: pace.speed,
+              seed: run.source === 'REAL' ? 0 : seedForRun,
+              operated: operate,
+              aborted,
+              source: run.source,
+              volumeSource: run.volumeSource,
+              fonte: run.fonte,
+              tickCount: cursor,
+            },
+            assetId: asset.id,
+            assetSymbol: asset.primarySymbol,
+            boxLabel: renkoScaleLabel(config.boxPoints, asset),
+            strategyName: activeStrategyName,
+            strategyId: config.strategyId ?? null,
+            liveMix: mt5State.status === 'CONNECTED',
+            realOrders: finalOrders,
+            shadowTrades: shadowSnap.trades,
+            collectorTrades: (Object.keys(collectorSnap.series) as SeriesKey[]).map((k) => ({
+              series: k,
+              trades: collectorSnap.series[k].trades,
+            })),
+          });
+          roundAuditService.record(round);
+        } catch (e) {
+          console.error('Erro ao registrar histórico de replay:', e);
+        }
+
+        setLastReplay({
+          days: replayTargetDays, speed: pace.speed, seed: run.source === 'REAL' ? 0 : seedForRun, operated: operate, aborted,
+          source: run.source, volumeSource: run.volumeSource, origin: run.origin, fonte: run.fonte,
+          tickCount: cursor,
+          pregaoLabel: run.source === 'REAL' ? (pregaoDateStr || label) : undefined,
+          pnl: closedOrdersForReplay.reduce((acc, o) => acc + (o.financialResult || 0), 0),
+          trades: closedOrdersForReplay.length,
+          openCount: 0,
+        });
 
         isReplayingRef.current = false;
         setIsReplaying(false);
-
-        // Isolamento de sessão: limpa ordens simuladas de replay para a sessão DEMO retornar sem contaminação
-        setOrders((prev) => prev.filter((o) => (o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY')) !== 'REPLAY'));
 
         // Fim do ensaio: a ponte volta ao estado ao vivo e restaura o último pregão na tela.
         try {
@@ -8436,49 +8499,23 @@ export default function App() {
             wsRef.current.send(JSON.stringify({ action: 'REPLAY_END' }));
             wsRef.current.send(JSON.stringify({ action: 'GET_BACKFILL', symbol: chartSymbolFor(asset) }));
           }
-        } catch {}
-
-        // Meta da corrida (dias/velocidade/seed/modo). O PnL em si é somado no efeito de
-
-        // [isReplaying], porque aqui o `orders` deste fechamento ainda não foi commitado.
-
-        const pregaoDateStr = targetDayToUse && targetDayToUse !== 'synthetic' ? targetDayToUse.split('-').reverse().join('/') : undefined;
-        pendingReplayMetaRef.current = {
-
-          days: replayTargetDays, speed: pace.speed, seed: run.source === 'REAL' ? 0 : seedForRun, operated: operate, aborted,
-
-          source: run.source, volumeSource: run.volumeSource, origin: run.origin, fonte: run.fonte,
-          tickCount: ticks.length,
-          pregaoLabel: run.source === 'REAL' ? (pregaoDateStr || label) : undefined,
-
-        };
+        } catch { }
 
         setLatestToast({
-
           id: `replay-${Date.now()}`,
-
           type: 'INFO',
-
           title: aborted
-
             ? `REPLAY INTERROMPIDO: ${cursor.toLocaleString('pt-BR')} DE ${ticks.length.toLocaleString('pt-BR')} TICKS`
-
             : `REPLAY CONCLUÍDO: ${replayTargetDays} DIA(S) DE HISTÓRICO`,
-
-          description: `${
-            aborted
+          description: `${aborted
               ? `${cursor.toLocaleString('pt-BR')} ticks reproduzidos; o feed ao vivo retoma do último preço.`
-              : `${replayTicks.toLocaleString('pt-BR')} ticks ${
-                  run.source === 'REAL' ? (run.origin === 'BANK' ? 'REAIS capturados' : 'REAIS do MT5') : 'sintéticos'
-                } reproduzidos com sucesso no pregão de ${label}.`
-          } ${
-            run.source === 'REAL'
+              : `${replayTicks.toLocaleString('pt-BR')} ticks ${run.source === 'REAL' ? (run.origin === 'BANK' ? 'REAIS capturados' : 'REAIS do MT5') : 'sintéticos'
+              } reproduzidos com sucesso no pregão de ${label}.`
+            } ${run.source === 'REAL'
               ? `Fonte: Fita Real B3 (${pregaoDateStr || label}), ${fonteReplayLabel(run.source, run.volumeSource, run.fonte, run.origin)}.`
               : `Seed do pregão: #${seedForRun}.`
-          } Velocidade ${pace.speed}x.${operate ? ' Operações ativas na simulação (Paper Trading).' : ' Replay silencioso (OPERA desligado).'}`,
-
+            } Velocidade ${pace.speed}x.${operate ? ' Operações ativas na simulação (Paper Trading).' : ' Replay silencioso (OPERA desligado).'}`,
           timestamp: Date.now(),
-
         });
 
       };
@@ -8493,19 +8530,9 @@ export default function App() {
 
         const upto = Math.min(ticks.length, cursor + pace.chunk);
 
-        // A CADA N PASSOS: nas frações (¼x e ½x) só a cada 4 ou 2 passos — o gráfico anda devagar
-        // de verdade, sem inflar o passo base e sem atrasar a interface.
-        // O cursor e o `upto` são locais deste passo: pular a entrega NÃO pode deixar o cursor
-        // para trás, senão o laço nunca alcança o fim da fita e o replay para no meio.
-        const divisor = (pace as { divisor?: number }).divisor ?? 1;
-        const entregar = divisor <= 1 || iters % divisor === 0;
-        if (entregar) {
-          for (; cursor < upto; cursor += 1) stepFor(ticks[cursor]);
-          publish(upto);
-        } else {
-          // avança o cursor mesmo sem entregar: o passo seguinte parte do lugar certo
-          cursor = upto;
-        }
+        // Processa todos os ticks da fatia sequencialmente (sem descartar ticks)
+        for (; cursor < upto; cursor += 1) stepFor(ticks[cursor]);
+        publish(upto);
 
         // O buffer de ticks (contador da tela Simulador e repick das séries) sincroniza a cada
 
@@ -8545,9 +8572,12 @@ export default function App() {
 
   // Parar a reprodução no meio do caminho (o período já desenhado fica na tela e no coletor)
   const handleStopReplay = (isRemoteSync?: boolean) => {
-    isReplayingRef.current = false;
-    setIsReplaying(false);
-    replayAbortRef.current?.();
+    if (replayAbortRef.current) {
+      replayAbortRef.current();
+    } else {
+      isReplayingRef.current = false;
+      setIsReplaying(false);
+    }
     if (!isRemoteSync) {
       try {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -8555,10 +8585,10 @@ export default function App() {
           wsRef.current.send(JSON.stringify({ action: 'REPLAY_END' }));
           wsRef.current.send(JSON.stringify({ action: 'GET_BACKFILL', symbol: chartSymbolFor(asset) }));
         }
-      } catch {}
+      } catch { }
       try {
         saasChannelRef.current?.postMessage({ type: 'REPLAY_STOP_SYNC', senderId: tabSessionIdRef.current });
-      } catch {}
+      } catch { }
     }
   };
 
@@ -8852,7 +8882,7 @@ export default function App() {
           localStorage.setItem('fluxo_asset_last_price_v1', JSON.stringify(parsed));
         }
       }
-    } catch {}
+    } catch { }
   }, []);
 
   useEffect(() => {
@@ -8981,11 +9011,9 @@ export default function App() {
 
           .filter(Boolean)
 
-          .join(' e ')} estava(m) na série contínua ${asset.primarySymbol} sem nenhum ajuste manual e passou(ram) para ${
+          .join(' e ')} estava(m) na série contínua ${asset.primarySymbol} sem nenhum ajuste manual e passou(ram) para ${chartSymbolFor(asset)
 
-          chartSymbolFor(asset)
-
-        }, o papel do pregão de hoje na corretora. A contínua continua sendo o símbolo dos testes longos de histórico; um vencimento digitado à mão por você nunca seria reescrito.`,
+          }, o papel do pregão de hoje na corretora. A contínua continua sendo o símbolo dos testes longos de histórico; um vencimento digitado à mão por você nunca seria reescrito.`,
 
         timestamp: Date.now(),
 
@@ -9196,7 +9224,7 @@ export default function App() {
       localStorage.setItem(`fluxo_chart_series_${prevAssetKey}`, chartSeries);
       localStorage.setItem(`fluxo_chart_range_pts_${prevAssetKey}`, String(rangePoints));
       localStorage.setItem(`fluxo_chart_time_sec_${prevAssetKey}`, String(timeframeSec));
-    } catch {}
+    } catch { }
 
     saveAssetTradeParams(asset.id, {
       boxPoints: config.boxPoints,
@@ -9232,8 +9260,26 @@ export default function App() {
 
     // 2. Carrega a configuração estritamente isolada do novo ativo
     const loadedNextConfig = EaConfigService.loadSavedConfigForAsset(nextAssetKey);
+    let saneBoxPoints = loadedNextConfig.boxPoints;
+    let saneDelta = loadedNextConfig.minDeltaThreshold ?? (id === 'WDO' ? 15 : 150);
+    let saneSL = loadedNextConfig.stopLossPoints;
+    let saneTP = loadedNextConfig.takeProfitPoints;
+
+    if (id === 'WDO') {
+      if (!saneBoxPoints || saneBoxPoints > 5) saneBoxPoints = 2.5;
+      if (!saneDelta || saneDelta > 50) saneDelta = 15;
+      if (!saneSL || saneSL > 20) saneSL = 2.5;
+      if (!saneTP || saneTP > 30) saneTP = 5.0;
+    } else if (id === 'BTCBR' || (id as string) === 'BIT') {
+      if (!saneDelta || saneDelta > 50) saneDelta = 20;
+    }
+
     const updated: AutomationConfig = {
       ...loadedNextConfig,
+      boxPoints: saneBoxPoints,
+      minDeltaThreshold: saneDelta,
+      stopLossPoints: saneSL,
+      takeProfitPoints: saneTP,
       assetId: id,
       symbol: chartSymbolFor(next),
       active: unconfirmed ? false : loadedNextConfig.active,
@@ -9263,7 +9309,7 @@ export default function App() {
       setRangePoints(nextRangePts);
       const nextTimeSec = Number(localStorage.getItem(`fluxo_chart_time_sec_${nextAssetKey}`)) || 30;
       setTimeframeSec(nextTimeSec);
-    } catch {}
+    } catch { }
 
     const assetParams = getAssetTradeParams(id);
     const targetState = assetStateRef.current[id];
@@ -9429,50 +9475,50 @@ export default function App() {
 
   const sessionStartRef = React.useRef<number>(Date.now());
 
-// Chave de data local (YYYY-MM-DD) do pregão em tela, comparada a cada minuto para
-// detectar a virada do dia sem exigir recarregar o terminal.
-const hojeLocalRef = useRef<string>(hojeLocalKey());
+  // Chave de data local (YYYY-MM-DD) do pregão em tela, comparada a cada minuto para
+  // detectar a virada do dia sem exigir recarregar o terminal.
+  const hojeLocalRef = useRef<string>(hojeLocalKey());
 
-// ------------------------------------------------------------------
-// ESTADO DA BOLETA — troca de ativo OU virada de pregão (dia).
-// Cada ativo opera de forma isolada: o filtro isOrderForAsset(o, asset)
-// já garante que a boleta exiba apenas as ordens do ativo ativo.
-// Na troca de ativo, preservamos as ordens em memória (para poder alternar
-// entre WIN, WDO e BIT sem perder o histórico do pregão de cada um).
-// Apenas atualizamos a referência do ativo anterior.
-// A virada do dia (hojeLocalKey) continua zerando para iniciar novo pregão limpo.
-// ------------------------------------------------------------------
-const prevAssetIdRef = useRef<string | null>(null);
+  // ------------------------------------------------------------------
+  // ESTADO DA BOLETA — troca de ativo OU virada de pregão (dia).
+  // Cada ativo opera de forma isolada: o filtro isOrderForAsset(o, asset)
+  // já garante que a boleta exiba apenas as ordens do ativo ativo.
+  // Na troca de ativo, preservamos as ordens em memória (para poder alternar
+  // entre WIN, WDO e BIT sem perder o histórico do pregão de cada um).
+  // Apenas atualizamos a referência do ativo anterior.
+  // A virada do dia (hojeLocalKey) continua zerando para iniciar novo pregão limpo.
+  // ------------------------------------------------------------------
+  const prevAssetIdRef = useRef<string | null>(null);
 
-useEffect(() => {
-  prevAssetIdRef.current = asset.id;
-}, [asset.id]);
+  useEffect(() => {
+    prevAssetIdRef.current = asset.id;
+  }, [asset.id]);
 
-// Reinicializa o preço corrente ao trocar de ativo: usa o basePrice do novo ativo
-// em vez de retainer o valor do ativo anterior (evita que a boleta fique com
-// o preço de WIN/R$ 171.500 ao abrir o WDO, por exemplo).
-useEffect(() => {
-  if (prevAssetIdRef.current !== null && prevAssetIdRef.current !== asset.id) {
-    setCurrentPrice(referencePrice(asset));
-  }
-}, [asset.id]);
-
-// Detecção autônoma de virada de dia (pregão): zera a boleta quando o dia muda.
-useEffect(() => {
-  const timer = setInterval(() => {
-    const hoje = hojeLocalKey();
-    if (hoje !== hojeLocalRef.current) {
-      hojeLocalRef.current = hoje;
-      setOrders([]);
-      sessionStartRef.current = Date.now();
-      // Novo pregão: limpa a auditoria do ativo corrente para começar do zero.
-      try {
-        OrderAuditService.clearIntradayAudit(asset.id);
-      } catch {}
+  // Reinicializa o preço corrente ao trocar de ativo: usa o basePrice do novo ativo
+  // em vez de retainer o valor do ativo anterior (evita que a boleta fique com
+  // o preço de WIN/R$ 171.500 ao abrir o WDO, por exemplo).
+  useEffect(() => {
+    if (prevAssetIdRef.current !== null && prevAssetIdRef.current !== asset.id) {
+      setCurrentPrice(referencePrice(asset));
     }
-  }, 60000);
-  return () => clearInterval(timer);
-}, [asset.id]);
+  }, [asset.id]);
+
+  // Detecção autônoma de virada de dia (pregão): zera a boleta quando o dia muda.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const hoje = hojeLocalKey();
+      if (hoje !== hojeLocalRef.current) {
+        hojeLocalRef.current = hoje;
+        setOrders([]);
+        sessionStartRef.current = Date.now();
+        // Novo pregão: limpa a auditoria do ativo corrente para começar do zero.
+        try {
+          OrderAuditService.clearIntradayAudit(asset.id);
+        } catch { }
+      }
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [asset.id]);
 
   const stats: TerminalStats = React.useMemo(() => {
     const isReplaySession = Boolean(isReplaying || isReplayingRef.current || isSimulating);
@@ -9554,17 +9600,17 @@ useEffect(() => {
     const sideBook = (type: 'BUY' | 'SELL'): HedgeSideBook => {
       const filled = canHaveLivePositions
         ? orders.filter((o) => {
-            if (o.status !== 'OPEN' || o.type !== type || !isOrderForAsset(o, asset)) return false;
-            const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
-            return oSess === currentSessionType;
-          })
+          if (o.status !== 'OPEN' || o.type !== type || !isOrderForAsset(o, asset)) return false;
+          const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+          return oSess === currentSessionType;
+        })
         : [];
       const pending = canHaveLivePositions
         ? orders.filter((o) => {
-            if (o.status !== 'PENDING_LIMIT' || o.type !== type || !isOrderForAsset(o, asset)) return false;
-            const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
-            return oSess === currentSessionType;
-          }).length
+          if (o.status !== 'PENDING_LIMIT' || o.type !== type || !isOrderForAsset(o, asset)) return false;
+          const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+          return oSess === currentSessionType;
+        }).length
         : 0;
       let ctros = 0;
       let avgNum = 0;
@@ -9657,9 +9703,9 @@ useEffect(() => {
     const contractsTodayTotal = isReplayActive
       ? (localBuyContractsToday + localSellContractsToday)
       : Math.max(
-          mt5Stats?.totalContractsToday || (buyContractsToday + sellContractsToday),
-          buyContractsToday + sellContractsToday
-        );
+        mt5Stats?.totalContractsToday || (buyContractsToday + sellContractsToday),
+        buyContractsToday + sellContractsToday
+      );
 
     const hasMt5Deals = Boolean(mt5Stats && mt5Stats.dealsCount > 0 && (mt5Stats.realizedProfit !== 0 || mt5Stats.realizedLoss !== 0));
     const realizedProfit = hasMt5Deals ? (mt5Stats?.realizedProfit || 0) : localRealizedProfit;
@@ -9733,14 +9779,20 @@ useEffect(() => {
     if (mt5State.status !== 'CONNECTED' && !isReplaying && !isSimulating) {
       return [];
     }
-    const isReplaySession = Boolean(isReplaying || isReplayingRef.current || isSimulating);
+    const isReplaySession = Boolean(isReplaying || isReplayingRef.current || (isSimulating && mt5State.status !== 'CONNECTED'));
     const currentSessionType: 'DEMO' | 'REPLAY' = isReplaySession ? 'REPLAY' : 'DEMO';
+    const isLiveConnected = mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current;
     const seenTickets = new Set<number>();
     const list = orders.filter((o) => {
       if (o.status !== 'OPEN' && o.status !== 'PENDING_LIMIT') return false;
       if (!isOrderForAsset(o, asset)) return false;
-      const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
-      if (oSess !== currentSessionType) return false;
+      // Com MT5 conectado no pregão ao vivo, ordens do terminal real ou com ticket MT5 sempre aparecem
+      if (isLiveConnected && (o.isRealMT5 || (o.ticket && o.ticket >= 1000000))) {
+        // Permitida no gráfico ao vivo
+      } else {
+        const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
+        if (oSess !== currentSessionType) return false;
+      }
       if (o.ticket) {
         if (seenTickets.has(o.ticket)) return false;
         seenTickets.add(o.ticket);
@@ -9761,6 +9813,72 @@ useEffect(() => {
     const currentSessionType: 'DEMO' | 'REPLAY' = isReplaySession ? 'REPLAY' : 'DEMO';
     return orders.filter((o) => (o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY')) === currentSessionType);
   }, [orders, isReplaying, isSimulating]);
+
+  // =========================================================================
+  // PnL E TRADES DINÂMICOS POR ESTRATÉGIA NO ATIVO EM TELA
+  // Calcula em tempo real o PnL fechado do pregão + PnL flutuante das posições
+  // abertas (diretamente de mt5State.positions ou orders) para cada estratégia/EA.
+  // =========================================================================
+  const activeAssetKey = toAssetKey(asset.id);
+  const currentAssetStrategies = assetStrategies[activeAssetKey] || [];
+
+  const displayedAssetStrategies = React.useMemo(() => {
+    const livePositions: Array<any> = Array.isArray(mt5State.positions) ? mt5State.positions : [];
+    const isSameDayOrder = (ts?: number) => Boolean(ts && new Date(ts).toDateString() === new Date().toDateString());
+
+    return currentAssetStrategies.map((strat) => {
+      // 1. Ordens fechadas da estratégia no pregão de hoje
+      const closedOrdersForStrat = orders.filter((o) => {
+        if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') return false;
+        if (!isOrderForAsset(o, asset)) return false;
+        if (!isOrderMatchingStrategy(o.magicNumber, strat, activeAssetKey)) return false;
+        return isSameDayOrder(o.exitTimestamp || o.timestamp);
+      });
+
+      const closedPnl = closedOrdersForStrat.reduce((sum, o) => sum + (o.financialResult || 0), 0);
+      const closedTrades = closedOrdersForStrat.length;
+
+      // 2. PnL Flutuante de posições abertas no momento
+      let openPnl = 0;
+      let openCount = 0;
+
+      if (mt5State.status === 'CONNECTED') {
+        const matchingLive = livePositions.filter((p) =>
+          isSymbolForAsset(p.symbol, asset) && isOrderMatchingStrategy(p.magic, strat, activeAssetKey)
+        );
+        for (const p of matchingLive) {
+          openPnl += Number(p.profit || 0);
+          openCount++;
+        }
+      }
+
+      // Se não encontrou no payload do MT5 mas temos ordens locais abertas
+      if (openCount === 0) {
+        const matchingLocalOpen = orders.filter((o) =>
+          (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') &&
+          isOrderForAsset(o, asset) &&
+          isOrderMatchingStrategy(o.magicNumber, strat, activeAssetKey)
+        );
+        for (const o of matchingLocalOpen) {
+          if (o.status === 'OPEN') {
+            const saneEntry = isPriceSaneForAsset(o.entryPrice, asset) ? o.entryPrice : currentPrice;
+            const pts = o.type === 'BUY' ? currentPrice - saneEntry : saneEntry - currentPrice;
+            openPnl += pointsToBRL(pts, o.remainingContracts || o.contracts || 1, asset);
+            openCount++;
+          }
+        }
+      }
+
+      const totalPnl = (strat.pnl || 0) + closedPnl + openPnl;
+      const totalTrades = (strat.trades || 0) + closedTrades + openCount;
+
+      return {
+        ...strat,
+        pnl: Number.isFinite(totalPnl) ? totalPnl : 0,
+        trades: totalTrades,
+      };
+    });
+  }, [currentAssetStrategies, orders, mt5State.positions, mt5State.status, asset, activeAssetKey, currentPrice]);
 
 
 
@@ -10003,9 +10121,7 @@ useEffect(() => {
 
             gateReasons.push(
 
-              `SINAL FRACO HÁ ${recentClosed.length} BOXES: último ${lastClosed.direction === 'UP' ? 'verde' : 'vermelho'} fechou com Δ ${lastClosed.delta} ctros e o limiar é ${
-
-                adaptive ? `auto-calibrado do próprio pregão (percentil + piso da média do dia): ${limit} ctros` : `físico: ${limit} ctros`
+              `SINAL FRACO HÁ ${recentClosed.length} BOXES: último ${lastClosed.direction === 'UP' ? 'verde' : 'vermelho'} fechou com Δ ${lastClosed.delta} ctros e o limiar é ${adaptive ? `auto-calibrado do próprio pregão (percentil + piso da média do dia): ${limit} ctros` : `físico: ${limit} ctros`
 
               } — o Robô só entra com agressão acima do limiar. Baixe o Δ mínimo em Ajustes ou desligue o filtro adaptativo.`
 
@@ -10105,17 +10221,17 @@ useEffect(() => {
 
     ? [
 
-        `Robô 2 (sombra) · ${shadowRun.scaleR}R = ${shadowRun.boxPoints} pts · ${shadowRun.assetId}`,
+      `Robô 2 (sombra) · ${shadowRun.scaleR}R = ${shadowRun.boxPoints} pts · ${shadowRun.assetId}`,
 
-        shadowRun.strategyName ? `Estratégia: "${shadowRun.strategyName}"` : 'Sem estratégia',
+      shadowRun.strategyName ? `Estratégia: "${shadowRun.strategyName}"` : 'Sem estratégia',
 
-        `Trades ${shadowSnap.stats.trades} · ${shadowSnap.stats.wins}W/${shadowSnap.stats.losses}L · win rate ${shadowSnap.stats.winRate.toFixed(1)}%`,
+      `Trades ${shadowSnap.stats.trades} · ${shadowSnap.stats.wins}W/${shadowSnap.stats.losses}L · win rate ${shadowSnap.stats.winRate.toFixed(1)}%`,
 
-        `Rebaixamento máx. R$ ${shadowSnap.stats.maxDrawdown.toFixed(2)}`,
+      `Rebaixamento máx. R$ ${shadowSnap.stats.maxDrawdown.toFixed(2)}`,
 
-        shadowRun.warning || 'Clique para abrir o livro e os controles',
+      shadowRun.warning || 'Clique para abrir o livro e os controles',
 
-      ].join('\n')
+    ].join('\n')
 
     : 'Robô 2 (sombra) desligado — clique para abrir e escolher a estratégia';
 
@@ -10289,7 +10405,7 @@ useEffect(() => {
           } else if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
             try {
               wsRef.current.send(JSON.stringify({ action: active ? 'ARM' : 'DISARM' }));
-            } catch {}
+            } catch { }
           }
 
           try {
@@ -10297,7 +10413,7 @@ useEffect(() => {
               type: 'ROBOT_ARMED_SYNC',
               armed: active
             });
-          } catch {}
+          } catch { }
 
           // Ligar o Robô é um comando manual do operador — e sem ticks ele ficaria "ativo"
 
@@ -10390,22 +10506,21 @@ useEffect(() => {
               } else if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                 try {
                   wsRef.current.send(JSON.stringify({ action: nextVal ? 'ARM' : 'DISARM' }));
-                } catch {}
+                } catch { }
               }
               try {
                 saasChannelRef.current?.postMessage({
                   type: 'ROBOT_ARMED_SYNC',
                   armed: nextVal
                 });
-              } catch {}
+              } catch { }
             }}
-            className={`flex items-center gap-1.5 h-6 px-2.5 rounded border transition-all cursor-pointer select-none text-[11px] font-bold ${
-              replayOperates
+            className={`flex items-center gap-1.5 h-6 px-2.5 rounded border transition-all cursor-pointer select-none text-[11px] font-bold ${replayOperates
                 ? mt5State.status === 'CONNECTED' && mt5State.bridgeOrdersBlocked
                   ? 'bg-amber-500/20 border-amber-400 text-amber-200 hover:bg-amber-500/30 shadow-[0_0_10px_rgba(245,158,11,0.3)]'
                   : 'bg-emerald-500/25 border-emerald-400 text-emerald-100 hover:bg-emerald-500/35 shadow-[0_0_12px_rgba(16,185,129,0.35)]'
                 : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600'
-            }`}
+              }`}
             title={
               replayOperates
                 ? mt5State.status === 'CONNECTED' && mt5State.bridgeOrdersBlocked
@@ -10448,7 +10563,7 @@ useEffect(() => {
                 if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                   try {
                     wsRef.current.send(JSON.stringify({ action: 'ARM', unlockEnv: true }));
-                  } catch {}
+                  } catch { }
                 }
               }}
               className="flex items-center gap-1.5 h-6 px-2 rounded border border-amber-500/60 bg-slate-900 hover:bg-slate-800 text-amber-300 text-[11px] font-bold transition-all cursor-pointer select-none shrink-0"
@@ -10566,11 +10681,10 @@ useEffect(() => {
               <span className="text-[10px] font-bold uppercase tracking-wide text-amber-400">Seed</span>
               <button
                 onClick={() => setReplaySeed((prev) => (prev === null ? lastReplay?.seed ?? randomReplaySeed() : null))}
-                className={`px-1 py-0 rounded text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer font-mono tabular-nums ${
-                  replaySeed === null
+                className={`px-1 py-0 rounded text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer font-mono tabular-nums ${replaySeed === null
                     ? 'text-amber-300 hover:text-white'
                     : 'text-emerald-400 hover:text-emerald-300'
-                }`}
+                  }`}
                 title={
                   replaySeed === null
                     ? `AUTO: cada corrida sorteia um pregão sintético diferente. Clique para FIXAR o seed da última corrida.`
@@ -10644,13 +10758,12 @@ useEffect(() => {
             {/* BOTÃO AUDITORIA & LOG DE CONEXÃO MT5 COM MEDIÇÃO DE LATÊNCIA E QUEDAS */}
             <button
               onClick={() => setIsConnLogModalOpen(true)}
-              className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all ml-1 ${
-                connDisconnectCount > 0
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all ml-1 ${connDisconnectCount > 0
                   ? 'bg-rose-950/60 text-rose-300 border border-rose-800'
                   : mt5State.status === 'CONNECTED'
-                  ? 'bg-slate-900 text-emerald-400 border border-slate-800 hover:border-emerald-600'
-                  : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
-              }`}
+                    ? 'bg-slate-900 text-emerald-400 border border-slate-800 hover:border-emerald-600'
+                    : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
+                }`}
               title="Abrir Auditoria e Log de Conexão com Diagnóstico de Quedas"
             >
               <Activity className="w-3 h-3 text-emerald-400" />
@@ -10680,15 +10793,13 @@ useEffect(() => {
 
               className="hidden sm:flex items-center gap-1.5 px-1.5 py-0 rounded border border-slate-800 bg-slate-900/70 text-[10px] shrink-0"
 
-              title={`Corrida de ${lastReplay.days} dia(s) em ${lastReplay.speed}x · ${
-
-                lastReplay.source === 'REAL'
+              title={`Corrida de ${lastReplay.days} dia(s) em ${lastReplay.speed}x · ${lastReplay.source === 'REAL'
 
                   ? `Fita Real B3 (${lastReplay.pregaoLabel || 'Fita'}), ${fonteReplayLabel(lastReplay.source, lastReplay.volumeSource, lastReplay.fonte, lastReplay.origin)}, ${lastReplay.tickCount.toLocaleString('pt-BR')} ticks na tela`
 
                   : `SINTÉTICO (Monte Carlo), seed #${lastReplay.seed}`
 
-              }${lastReplay.aborted ? ' · interrompida no meio' : ''}.
+                }${lastReplay.aborted ? ' · interrompida no meio' : ''}.
 
 
 
@@ -10700,15 +10811,13 @@ Diferente do PnL ao lado: este número congela na linha de chegada e não recebe
 
 
 
-${
+${lastReplay.source === 'REAL'
 
-  lastReplay.source === 'REAL'
+                  ? 'O mercado real não se repete: a reprodutibilidade aqui é a MESMA janela de ticks devolvida pela corretora, não um seed.'
 
-    ? 'O mercado real não se repete: a reprodutibilidade aqui é a MESMA janela de ticks devolvida pela corretora, não um seed.'
+                  : 'Teste de determinismo: fixe este seed, rode a mesma corrida em outra velocidade e confira se o número se repete.'
 
-    : 'Teste de determinismo: fixe este seed, rode a mesma corrida em outra velocidade e confira se o número se repete.'
-
-}`}
+                }`}
 
             >
 
@@ -10860,7 +10969,12 @@ ${
                 <AssetStrategyPanel
                   assetId={toAssetKey(asset.id)}
                   assetLabel={asset.label}
-                  strategies={assetStrategies[toAssetKey(asset.id)] || []}
+                  strategies={displayedAssetStrategies}
+                  currentScaleLabel={renkoScaleLabel(config.boxPoints, asset)}
+                  currentBoxPoints={config.boxPoints}
+                  executionMode={strategyExecutionMode}
+                  onToggleExecutionMode={handleToggleStrategyExecutionMode}
+                  onBoxPointsChange={(pts) => handleBoletaConfigPatch({ boxPoints: pts })}
                   onToggleActive={handleToggleStrategyActive}
                   onToggleHedge={handleToggleStrategyHedge}
                   onResetPnl={handleResetStrategyPnl}
@@ -10868,14 +10982,6 @@ ${
                   onCloseStrategyPositions={handleCloseStrategyPositions}
                   onCloseAllStrategiesPositions={handleCloseAllStrategiesPositions}
                   onUpdateParams={handleUpdateStrategyParams}
-                />
-                <ActiveEAsChartHud
-                  allStrategySnapshots={allStrategySnapshots}
-                  onToggleRobot={handleToggleDirectionalRobot}
-                  onOpenEAsTab={() => setActiveTab('eas')}
-                  mainRobotActive={config.active}
-                  mainStrategyName={activeStrategyName}
-                  mainRobotMagic={mainStrategyMagic}
                 />
                 <RenkoFlowChart
                   rightContent={strategySelectorNode}
@@ -11111,14 +11217,14 @@ ${
                     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                       try {
                         wsRef.current.send(JSON.stringify({ action: nextVal ? 'ARM' : 'DISARM' }));
-                      } catch {}
+                      } catch { }
                     }
                   }}
 
                   currentPrice={currentPrice}
 
                   mt5Status={mt5State.status}
-                  
+
                   bridgeOrdersBlocked={mt5State.bridgeOrdersBlocked}
 
                   bridgeReplayMode={mt5State.bridgeReplayMode}
@@ -11298,67 +11404,67 @@ ${
                   </button>
                 </div>
                 <div className="flex-1 min-h-0">
-                <DirectionalEAsPanel
-                  asset={asset}
-                  config={config}
-                  allStrategySnapshots={allStrategySnapshots}
-                  directionalSnapshots={
-                    directionalSnapshots || {
-                      buy: directionalRobots.buy.getSnapshot(),
-                      sell: directionalRobots.sell.getSnapshot(),
-                    }
-                  }
-                  onToggleRobot={handleToggleDirectionalRobot}
-                  onUpdateDirectionalConfig={(magic, patch) => {
-                    const targetRobot = allDirectionalRobotsRef.current?.[magic];
-                    if (!targetRobot) return;
-                    targetRobot.updateConfig(patch);
-                    // Atualiza imediatamente os SL e TP das ordens abertas no livro global/gráfico
-                    setOrders((prev) =>
-                      prev.map((o) => {
-                        if (o.status !== 'OPEN' || o.magicNumber !== magic) return o;
-                        const pos = targetRobot.positions.find((p) => p.id === o.id);
-                        if (!pos) return o;
-                        return {
-                          ...o,
-                          stopLoss: pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : o.stopLoss,
-                          takeProfit: pos.takeProfit && pos.takeProfit > 0 ? pos.takeProfit : o.takeProfit,
-                          isBreakevenActive: Boolean(pos.isBreakevenActive),
-                        };
-                      })
-                    );
-                    syncDirectionalSnapshots();
-                    try {
-                      saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
-                    } catch {}
-                  }}
-                  onChangeExecutionMode={(magic, mode) => {
-                    const targetRobot = allDirectionalRobotsRef.current?.[magic];
-                    if (!targetRobot) return;
-                    targetRobot.setExecutionMode(mode);
-                    syncDirectionalSnapshots();
-                    try {
-                      saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic, mode });
-                    } catch {}
-                  }}
-                  onResetBook={(magic) => {
-                    if (!allDirectionalRobotsRef.current) return;
-                    if (magic) {
-                      allDirectionalRobotsRef.current[magic]?.resetBook();
-                    } else {
-                      for (const r of Object.values(allDirectionalRobotsRef.current)) {
-                        r.resetBook();
+                  <DirectionalEAsPanel
+                    asset={asset}
+                    config={config}
+                    allStrategySnapshots={allStrategySnapshots}
+                    directionalSnapshots={
+                      directionalSnapshots || {
+                        buy: directionalRobots.buy.getSnapshot(),
+                        sell: directionalRobots.sell.getSnapshot(),
                       }
                     }
-                    setOrders((prev) =>
-                      prev.filter((o) => (magic ? o.magicNumber !== magic : !ALL_DIRECTIONAL_MAGICS.has(o.magicNumber || 0)))
-                    );
-                    syncDirectionalSnapshots();
-                    try {
-                      saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
-                    } catch {}
-                  }}
-                />
+                    onToggleRobot={handleToggleDirectionalRobot}
+                    onUpdateDirectionalConfig={(magic, patch) => {
+                      const targetRobot = allDirectionalRobotsRef.current?.[magic];
+                      if (!targetRobot) return;
+                      targetRobot.updateConfig(patch);
+                      // Atualiza imediatamente os SL e TP das ordens abertas no livro global/gráfico
+                      setOrders((prev) =>
+                        prev.map((o) => {
+                          if (o.status !== 'OPEN' || o.magicNumber !== magic) return o;
+                          const pos = targetRobot.positions.find((p) => p.id === o.id);
+                          if (!pos) return o;
+                          return {
+                            ...o,
+                            stopLoss: pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : o.stopLoss,
+                            takeProfit: pos.takeProfit && pos.takeProfit > 0 ? pos.takeProfit : o.takeProfit,
+                            isBreakevenActive: Boolean(pos.isBreakevenActive),
+                          };
+                        })
+                      );
+                      syncDirectionalSnapshots();
+                      try {
+                        saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
+                      } catch { }
+                    }}
+                    onChangeExecutionMode={(magic, mode) => {
+                      const targetRobot = allDirectionalRobotsRef.current?.[magic];
+                      if (!targetRobot) return;
+                      targetRobot.setExecutionMode(mode);
+                      syncDirectionalSnapshots();
+                      try {
+                        saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic, mode });
+                      } catch { }
+                    }}
+                    onResetBook={(magic) => {
+                      if (!allDirectionalRobotsRef.current) return;
+                      if (magic) {
+                        allDirectionalRobotsRef.current[magic]?.resetBook();
+                      } else {
+                        for (const r of Object.values(allDirectionalRobotsRef.current)) {
+                          r.resetBook();
+                        }
+                      }
+                      setOrders((prev) =>
+                        prev.filter((o) => (magic ? o.magicNumber !== magic : !ALL_DIRECTIONAL_MAGICS.has(o.magicNumber || 0)))
+                      );
+                      syncDirectionalSnapshots();
+                      try {
+                        saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
+                      } catch { }
+                    }}
+                  />
                 </div>
               </div>
             )}
@@ -11510,15 +11616,13 @@ ${
 
           onClick={() => setActiveTab('chart')}
 
-          className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${
-
-            activeTab === 'chart'
+          className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${activeTab === 'chart'
 
               ? 'text-neutral-400 bg-neutral-950/40 font-semibold'
 
               : 'text-slate-400 hover:text-slate-200'
 
-          }`}
+            }`}
 
         >
 
@@ -11534,15 +11638,13 @@ ${
 
           onClick={() => setActiveTab('tape')}
 
-          className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${
-
-            activeTab === 'tape'
+          className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${activeTab === 'tape'
 
               ? 'text-neutral-400 bg-neutral-950/40 font-semibold'
 
               : 'text-slate-400 hover:text-slate-200'
 
-          }`}
+            }`}
 
         >
 
@@ -11556,11 +11658,10 @@ ${
 
         <button
           onClick={() => setActiveTab('equity')}
-          className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${
-            activeTab === 'equity'
+          className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${activeTab === 'equity'
               ? 'text-neutral-400 bg-neutral-950/40 font-semibold'
               : 'text-slate-400 hover:text-slate-200'
-          }`}
+            }`}
           title="Curva de Patrimônio & Gráfico Subaquático de Exposição (Drawdown)"
         >
           <LineChart className="w-4 h-4 mb-0.5" />
@@ -11573,15 +11674,13 @@ ${
 
           onClick={() => setActiveTab('stats')}
 
-          className={`relative flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${
-
-            activeTab === 'stats'
+          className={`relative flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${activeTab === 'stats'
 
               ? 'text-neutral-400 bg-neutral-950/40 font-semibold'
 
               : 'text-slate-400 hover:text-slate-200'
 
-          }`}
+            }`}
 
         >
 
@@ -11603,15 +11702,13 @@ ${
 
           onClick={() => setMoreNavOpen(true)}
 
-          className={`relative flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${
-
-            mobileMoreTabsActive
+          className={`relative flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-medium transition-all ${mobileMoreTabsActive
 
               ? 'text-neutral-400 bg-neutral-950/40 font-semibold'
 
               : 'text-slate-400 hover:text-slate-200'
 
-          }`}
+            }`}
 
         >
 
@@ -11671,11 +11768,9 @@ ${
 
                 onClick={() => { setActiveTab('simulador'); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'simulador' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  activeTab === 'simulador' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11689,11 +11784,9 @@ ${
 
                 onClick={() => { setActiveTab('comparativo'); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'comparativo' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  activeTab === 'comparativo' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11707,11 +11800,9 @@ ${
 
                 onClick={() => { setActiveTab('avaliacao'); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'avaliacao' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  activeTab === 'avaliacao' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11725,11 +11816,9 @@ ${
 
                 onClick={() => { setActiveTab('audit'); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'audit' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  activeTab === 'audit' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11741,9 +11830,8 @@ ${
 
               <button
                 onClick={() => { setActiveTab('replayHistory'); setMoreNavOpen(false); }}
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
-                  activeTab === 'replayHistory' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-                }`}
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'replayHistory' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
+                  }`}
                 title="Histórico de Sessões de Replay Gravadas"
               >
                 <HistoryIcon className="w-5 h-5 mb-1 text-emerald-400" />
@@ -11754,11 +11842,9 @@ ${
 
                 onClick={() => { handleToggleDadosPanel(); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${dadosPanelOpen && activeTab === 'chart' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  dadosPanelOpen && activeTab === 'chart' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11772,11 +11858,9 @@ ${
 
                 onClick={() => { handleToggleBoxWindow(); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${boxWindowOpen && activeTab === 'chart' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  boxWindowOpen && activeTab === 'chart' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11790,11 +11874,9 @@ ${
 
                 onClick={() => { handleToggleShadowWindow(); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${shadowWindowOpen && activeTab === 'chart' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  shadowWindowOpen && activeTab === 'chart' ? 'border-emerald-600 bg-emerald-950/40 text-emerald-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
                 title="Janela do segundo robô, em papel, com estratégia e escala próprias"
 
@@ -11810,11 +11892,9 @@ ${
 
                 onClick={() => { setActiveTab('docs'); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'docs' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  activeTab === 'docs' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11828,11 +11908,9 @@ ${
 
                 onClick={() => { setActiveTab('settings'); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'settings' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  activeTab === 'settings' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11846,11 +11924,9 @@ ${
 
                 onClick={() => { setActiveTab('eas'); setMoreNavOpen(false); }}
 
-                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'eas' ? 'border-indigo-500 bg-indigo-950/60 text-indigo-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                  activeTab === 'eas' ? 'border-indigo-500 bg-indigo-950/60 text-indigo-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                }`}
+                  }`}
 
               >
 
@@ -11866,11 +11942,9 @@ ${
 
                   onClick={() => { setActiveTab('admin'); setMoreNavOpen(false); }}
 
-                  className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                  className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'admin' ? 'border-amber-600 bg-amber-950/40 text-amber-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                    activeTab === 'admin' ? 'border-amber-600 bg-amber-950/40 text-amber-200 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                  }`}
+                    }`}
 
                 >
 
@@ -11886,11 +11960,9 @@ ${
 
                   onClick={() => { setActiveTab('python'); setMoreNavOpen(false); }}
 
-                  className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${
+                  className={`flex flex-col items-center justify-center py-3 rounded-lg text-[10px] font-medium border transition-colors ${activeTab === 'python' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
 
-                    activeTab === 'python' ? 'border-slate-600 bg-slate-800 text-slate-100 font-semibold' : 'border-slate-800 bg-slate-900/60 text-slate-400'
-
-                  }`}
+                    }`}
 
                 >
 
@@ -12040,19 +12112,17 @@ ${
 
               <span
 
-                className={`shrink-0 mt-[1px] ${
-
-                  latestToast.type === 'BUY'
+                className={`shrink-0 mt-[1px] ${latestToast.type === 'BUY'
 
                     ? 'text-emerald-400/80'
 
                     : latestToast.type === 'INFO'
 
-                    ? 'text-amber-400/80'
+                      ? 'text-amber-400/80'
 
-                    : 'text-rose-400/80'
+                      : 'text-rose-400/80'
 
-                }`}
+                  }`}
 
               >
 

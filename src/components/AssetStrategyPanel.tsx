@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AssetKey } from '../types/trading';
-import { AssetStrategyState, StrategyCustomParams } from '../types/assetStrategies';
+import { AssetStrategyState, StrategyCustomParams, StrategyExecutionMode } from '../types/assetStrategies';
 import {
   Play,
   Square,
@@ -15,12 +15,22 @@ import {
   Ban,
   Activity,
   Layers,
+  Sliders,
+  Crosshair,
+  ArrowRightLeft,
+  Maximize2,
+  Cpu,
 } from 'lucide-react';
 
 interface AssetStrategyPanelProps {
   assetId: AssetKey;
   assetLabel: string;
   strategies: AssetStrategyState[];
+  currentScaleLabel?: string;
+  currentBoxPoints?: number;
+  executionMode?: StrategyExecutionMode;
+  onToggleExecutionMode?: () => void;
+  onBoxPointsChange?: (boxPoints: number) => void;
   onToggleActive: (strategyId: string) => void;
   onToggleHedge: (strategyId: string) => void;
   onResetPnl?: (strategyId: string) => void;
@@ -34,6 +44,11 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
   assetId,
   assetLabel,
   strategies,
+  currentScaleLabel,
+  currentBoxPoints,
+  executionMode = 'SIMULADO',
+  onToggleExecutionMode,
+  onBoxPointsChange,
   onToggleActive,
   onToggleHedge,
   onResetPnl,
@@ -83,6 +98,15 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
   const activeCount = strategies.filter((s) => s.isActive).length;
   const hedgedCount = strategies.filter((s) => s.isHedged).length;
 
+  // Sugestões de R por ativo
+  const rChoicesByAsset: Record<AssetKey, number[]> = {
+    WIN: [8, 10, 12, 15, 20],
+    WDO: [2, 3, 4, 5, 8],
+    BIT: [50, 100, 150, 200],
+  };
+
+  const currentChoices = rChoicesByAsset[assetId] || [8, 10, 12, 15];
+
   return (
     <div className="w-full bg-slate-950/95 border-b border-slate-800 px-3 py-2 transition-all select-none">
       {/* Barra de Título e Resumo Consolidado do Ativo */}
@@ -91,20 +115,54 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
           <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-800/60 shadow-xs">
             <TrendingUp className="w-3.5 h-3.5 text-indigo-400" />
             <span className="text-[11px] font-bold text-indigo-300 uppercase tracking-wider">
-              {assetId} · Estratégias & Automações
+              {assetId} · Modelos, EAs & Estratégias
             </span>
           </div>
 
           <span className="text-[10px] text-slate-400 hidden sm:inline">
             {activeCount > 0 ? (
-              <span className="text-emerald-400 font-semibold">{activeCount} ativa(s)</span>
+              <span className="text-emerald-400 font-semibold">{activeCount} modelo(s) ativo(s)</span>
             ) : (
-              <span className="text-slate-500">Nenhuma ativa</span>
+              <span className="text-slate-500">Nenhum ativo</span>
             )}
             {hedgedCount > 0 && (
               <span className="text-purple-400 font-semibold ml-1.5">({hedgedCount} em hedge)</span>
             )}
           </span>
+
+          {currentScaleLabel && (
+            <span className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-800/50 text-[10px] font-mono font-bold text-sky-300" title="Escala de Bloco Atual do Gráfico">
+              Gráfico: {currentScaleLabel}
+            </span>
+          )}
+
+          {/* Trava Visual de Envio MT5 vs Simulação */}
+          <button
+            type="button"
+            onClick={onToggleExecutionMode}
+            className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold border transition-all cursor-pointer shadow-xs ${
+              executionMode === 'AO_VIVO'
+                ? 'bg-rose-950/90 text-rose-300 border-rose-700 animate-pulse'
+                : 'bg-emerald-950/70 text-emerald-300 border-emerald-800 hover:bg-emerald-900/60'
+            }`}
+            title={
+              executionMode === 'AO_VIVO'
+                ? 'ATENÇÃO: Modo AO VIVO ATIVO! Ordens das estratégias são enviadas ao MT5. Clique para voltar à Simulação Segura.'
+                : 'Modo SIMULADO / ESTUDO: 100% seguro! Executa sinais, trades e PnL na tela com ZERO envio de ordens ao MT5. Clique para operar ao vivo.'
+            }
+          >
+            {executionMode === 'AO_VIVO' ? (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                <span>🔴 AO VIVO (MT5)</span>
+              </>
+            ) : (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                <span>🧪 SIMULADO (Sem Ordens MT5)</span>
+              </>
+            )}
+          </button>
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3">
@@ -131,7 +189,7 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
               }
             }}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-rose-950/90 hover:bg-rose-900 text-rose-200 border border-rose-700/80 text-[10px] font-bold transition-all shadow-xs cursor-pointer active:scale-95"
-            title="Zerar imediatamente posições de todas as estratégias e EAs deste ativo"
+            title="Zerar imediatamente posições de todos os modelos e estratégias deste ativo"
           >
             <Ban className="w-3 h-3 text-rose-400" />
             <span>Zerar Todas</span>
@@ -142,7 +200,7 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
             <button
               onClick={onResetAllPnl}
               className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
-              title="Zerar histórico de PnL de todas as estratégias"
+              title="Zerar histórico de PnL de todos os modelos"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -160,35 +218,49 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
         </div>
       </div>
 
-      {/* Tabela / Lista em Linhas de Estratégias */}
+      {/* Tabela / Lista em Linhas de Modelos & Estratégias */}
       {!collapsed && (
         <div className="mt-2 pt-1 border-t border-slate-900 flex flex-col gap-1.5">
-          {/* Cabeçalho da Tabela */}
-          <div className="hidden md:grid grid-cols-12 gap-2 px-2.5 py-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider bg-slate-900/40 rounded border border-slate-800/40">
+          {/* Cabeçalho da Tabela com Coluna de Parâmetros Operacionais */}
+          <div className="hidden lg:grid grid-cols-12 gap-2 px-2.5 py-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider bg-slate-900/40 rounded border border-slate-800/40">
             <div className="col-span-3 flex items-center gap-1.5">
-              <span>Estratégia / EA</span>
+              <span>Modelo / Estratégia / EA</span>
             </div>
             <div className="col-span-2 text-center">Status / Modo</div>
-            <div className="col-span-2 text-center">Ativo / Escala</div>
-            <div className="col-span-3 text-right">Resultado do Dia (PnL)</div>
+            <div className="col-span-4 text-left">Parâmetros Operacionais (Bloco · Lote · SL · TP · BE · TS)</div>
+            <div className="col-span-1 text-right">PnL (R$)</div>
             <div className="col-span-2 text-center">Ações</div>
           </div>
 
-          {/* Linhas de Cada Estratégia */}
+          {/* Linhas de Cada Modelo */}
           {strategies.map((strat) => {
             const isPos = strat.pnl > 0;
             const isNeg = strat.pnl < 0;
+            const p = strat.customParams || {};
+
+            const slVal = p.stopLossPoints ?? p.scalpStopPoints ?? 0;
+            const tpVal = p.takeProfitPoints ?? p.scalpTargetPoints ?? 0;
+            const beTrigger = p.breakevenTriggerPoints ?? 0;
+            const beOffset = p.breakevenOffsetPoints ?? 0;
+            const tsAct = p.trailingActivationPoints ?? p.trailingStopPoints ?? 0;
+            const tsDist = p.trailingDistancePoints ?? p.trailingStopPoints ?? 0;
+            const ctro = p.contracts ?? 1;
+
+            // Escala dinâmica herdada do gráfico se não houver boxSizeR fixo
+            const displayScale = p.boxSizeR
+              ? `${p.boxSizeR}R`
+              : (currentScaleLabel || strat.scaleLabel || '10R');
 
             return (
               <div
                 key={strat.id}
-                className={`flex flex-col md:grid md:grid-cols-12 items-start md:items-center gap-2 px-3 py-1.5 rounded-md border transition-all ${strat.isActive
+                className={`flex flex-col lg:grid lg:grid-cols-12 items-start lg:items-center gap-2 px-3 py-1.5 rounded-md border transition-all ${strat.isActive
                     ? 'bg-slate-900/95 border-slate-700/80 shadow-xs'
                     : 'bg-slate-950/70 border-slate-850 opacity-90 hover:opacity-100 hover:bg-slate-900/40'
                   }`}
               >
                 {/* Coluna 1: Nome da Estratégia, Magic e Indicador de Pulso */}
-                <div className="w-full md:col-span-3 flex items-center justify-between md:justify-start gap-2 min-w-0">
+                <div className="w-full lg:col-span-3 flex items-center justify-between lg:justify-start gap-2 min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
                       className={`w-2.5 h-2.5 rounded-full shrink-0 ${strat.isActive ? 'bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]' : 'bg-slate-600'
@@ -198,27 +270,27 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
                       <div className="text-[11.5px] font-bold text-slate-200 truncate flex items-center gap-1.5" title={strat.name}>
                         <span>{strat.name}</span>
                       </div>
-                      <span className="text-[9px] font-mono text-slate-500" title={`Magic MT5: ${strat.magic}`}>
-                        #{strat.magic}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[9px] font-mono text-slate-500" title={`Magic MT5: ${strat.magic}`}>
+                          #{strat.magic}
+                        </span>
+                        <span className="px-1 py-0.2 rounded text-[8.5px] font-mono font-bold bg-slate-800 text-slate-300">
+                          {displayScale}
+                        </span>
+                      </div>
                     </div>
                   </div>
-
-                  {/* Badge de Escala no mobile */}
-                  <span className="md:hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-slate-800 text-slate-300">
-                    {strat.scaleLabel}
-                  </span>
                 </div>
 
                 {/* Coluna 2: Status / Executando / Pausado + Botão Hedge */}
-                <div className="w-full md:col-span-2 flex items-center justify-between md:justify-center gap-1.5">
+                <div className="w-full lg:col-span-2 flex items-center justify-between lg:justify-center gap-1.5">
                   <button
                     onClick={() => onToggleActive(strat.id)}
                     className={`flex items-center justify-center gap-1 px-2.5 py-1 rounded text-[10px] font-bold transition-all cursor-pointer ${strat.isActive
                         ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-700/80 hover:bg-emerald-900/90'
                         : 'bg-slate-900 text-slate-400 border border-slate-800 hover:bg-slate-850 hover:text-slate-200'
                       }`}
-                    title={strat.isActive ? 'Pausar execução da estratégia' : 'Ativar execução da estratégia'}
+                    title={strat.isActive ? 'Pausar execução deste modelo' : 'Ativar execução deste modelo'}
                   >
                     {strat.isActive ? (
                       <>
@@ -250,35 +322,87 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
                   </button>
                 </div>
 
-                {/* Coluna 3: Ativo e Escala */}
-                <div className="hidden md:flex md:col-span-2 items-center justify-center gap-1.5">
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-900 border border-slate-800 text-slate-300">
-                    {assetId}
+                {/* Coluna 3: Parâmetros Configurados Exibidos Diretamente na Linha */}
+                <div className="w-full lg:col-span-4 flex flex-wrap items-center gap-1 text-[9.5px] font-mono">
+                  {/* Tamanho do Bloco Renko */}
+                  <span className="px-1.5 py-0.5 rounded bg-sky-950/50 text-sky-300 border border-sky-800/60 font-bold" title="Tamanho do Bloco Renko">
+                    <span className="text-sky-500 font-sans mr-0.5">R:</span>
+                    <span>{displayScale}</span>
                   </span>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-300">
-                    {strat.scaleLabel}
-                  </span>
-                </div>
 
-                {/* Coluna 4: PnL e Quantidade de Trades */}
-                <div className="w-full md:col-span-3 flex md:flex-col items-center md:items-end justify-between md:justify-center">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-slate-500 md:hidden font-medium">PnL:</span>
-                    <span
-                      className={`text-[12px] font-mono font-bold leading-none ${isPos ? 'text-emerald-400' : isNeg ? 'text-rose-400' : 'text-slate-400'
-                        }`}
-                    >
-                      {isPos ? '+' : ''}
-                      R$ {strat.pnl.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {/* Lote */}
+                  <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300 border border-slate-700/60" title="Contratos Base">
+                    <span className="text-slate-500 font-sans mr-0.5">L:</span>
+                    <strong className="text-slate-200">{ctro}ct</strong>
+                  </span>
+
+                  {/* Stop Loss */}
+                  <span className="px-1.5 py-0.5 rounded bg-rose-950/40 text-rose-300 border border-rose-900/40" title="Stop Loss em pontos">
+                    <span className="text-rose-500 font-sans mr-0.5">SL:</span>
+                    <strong className="text-rose-200">{slVal > 0 ? `${slVal}p` : 'Virada'}</strong>
+                  </span>
+
+                  {/* Take Profit */}
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/40 text-emerald-300 border border-emerald-900/40" title="Take Profit em pontos">
+                    <span className="text-emerald-500 font-sans mr-0.5">TP:</span>
+                    <strong className="text-emerald-200">{tpVal > 0 ? `${tpVal}p` : 'Surfe'}</strong>
+                  </span>
+
+                  {/* Breakeven */}
+                  {beTrigger > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-950/40 text-sky-300 border border-sky-900/40" title={`Breakeven: Gatilho ${beTrigger}p / Trava ${beOffset}p`}>
+                      <span className="text-sky-500 font-sans mr-0.5">BE:</span>
+                      <strong className="text-sky-200">{beTrigger}/{beOffset}p</strong>
                     </span>
-                  </div>
-                  <span className="text-[9.5px] text-slate-500 font-mono">
-                    {strat.trades} trade(s)
+                  )}
+
+                  {/* Trailing Stop */}
+                  {tsAct > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-950/40 text-indigo-300 border border-indigo-900/40" title={`Trailing Stop: Ativação ${tsAct}p / Distância ${tsDist}p`}>
+                      <span className="text-indigo-400 font-sans mr-0.5">TS:</span>
+                      <strong className="text-indigo-200">{tsAct}/{tsDist}p</strong>
+                    </span>
+                  )}
+
+                  {/* Parâmetros Específicos do Modelo */}
+                  {p.pullbackPoints !== undefined && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-900/40" title="Recuo de Pullback">
+                      <span className="text-amber-500 font-sans mr-0.5">Recuo:</span>
+                      <strong className="text-amber-200">{p.pullbackPoints}p</strong>
+                    </span>
+                  )}
+
+                  {p.trendLookback !== undefined && (
+                    <span className="px-1.5 py-0.5 rounded bg-purple-950/40 text-purple-300 border border-purple-900/40" title="Lookback de Tendência de Fluxo">
+                      <span className="text-purple-400 font-sans mr-0.5">Lk:</span>
+                      <strong className="text-purple-200">{p.trendLookback}b</strong>
+                    </span>
+                  )}
+
+                  {p.maxPyramids !== undefined && (
+                    <span className="px-1.5 py-0.5 rounded bg-teal-950/40 text-teal-300 border border-teal-900/40" title="Teto de Pirâmides">
+                      <span className="text-teal-400 font-sans mr-0.5">Pyr:</span>
+                      <strong className="text-teal-200">{p.maxPyramids}x</strong>
+                    </span>
+                  )}
+                </div>
+
+                {/* Coluna 4: PnL do Dia e Contagem de Trades */}
+                <div className="w-full lg:col-span-1 flex lg:flex-col items-center lg:items-end justify-between lg:justify-center">
+                  <span
+                    className={`text-[11.5px] font-mono font-bold leading-none ${isPos ? 'text-emerald-400' : isNeg ? 'text-rose-400' : 'text-slate-400'
+                      }`}
+                  >
+                    {isPos ? '+' : ''}
+                    R$ {strat.pnl.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                  </span>
+                  <span className="text-[9px] text-slate-500 font-mono">
+                    {strat.trades} trd
                   </span>
                 </div>
 
-                {/* Coluna 5: Ações — Zerar individual, Engrenagem (Configuração) e Reset PnL */}
-                <div className="w-full md:col-span-2 flex items-center justify-end md:justify-center gap-1.5 pt-1 md:pt-0 border-t md:border-t-0 border-slate-800/60">
+                {/* Coluna 5: Ações — Zerar individual, Engrenagem (Configuração Completa) e Reset PnL */}
+                <div className="w-full lg:col-span-2 flex items-center justify-end lg:justify-center gap-1.5 pt-1 lg:pt-0 border-t lg:border-t-0 border-slate-800/60">
                   {/* Botão Zerar Posições desta Estratégia */}
                   <button
                     onClick={() => {
@@ -293,11 +417,11 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
                     <span>Zerar</span>
                   </button>
 
-                  {/* Engrenagem de Parâmetros de Configuração */}
+                  {/* Engrenagem de Parâmetros de Configuração Completa */}
                   <button
                     onClick={() => openSettings(strat)}
                     className="p-1.5 rounded text-slate-400 hover:text-indigo-300 hover:bg-slate-800/80 transition-colors cursor-pointer border border-transparent hover:border-slate-700"
-                    title="Parâmetros de configuração desta estratégia"
+                    title="Parâmetros de configuração desta estratégia (Bloco, Lote, SL, TP, Breakeven, Trailing)"
                   >
                     <Settings className="w-3.5 h-3.5" />
                   </button>
@@ -319,10 +443,11 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
         </div>
       )}
 
-      {/* Modal de Calibração de Parâmetros de Configuração */}
+      {/* Modal Completo de Calibração de Parâmetros de Configuração */}
       {editingStrat && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-lg shadow-2xl max-w-sm w-full p-4 animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-lg shadow-2xl max-w-md w-full p-4 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+            {/* Cabeçalho do Modal */}
             <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-100 flex items-center gap-1.5">
@@ -330,7 +455,7 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
                   <span>{editingStrat.name}</span>
                 </h3>
                 <span className="text-[10px] text-slate-400">
-                  {assetId} · Parâmetros de Configuração · Magic {editingStrat.magic}
+                  {assetId} · Calibração Operacional · Magic {editingStrat.magic}
                 </span>
               </div>
               <button
@@ -341,11 +466,69 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
-              {/* Contratos Base */}
-              <div>
+            <div className="space-y-3.5 text-xs">
+              {/* 1. Tamanho do Bloco Renko (R) */}
+              <div className="bg-slate-950/60 p-2.5 rounded border border-slate-800">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+                    <Maximize2 className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Tamanho do Bloco Renko (R):</span>
+                  </label>
+                  {currentScaleLabel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parsedR = parseInt(currentScaleLabel);
+                        if (parsedR > 0) {
+                          setTempParams((p) => ({ ...p, boxSizeR: parsedR }));
+                        }
+                      }}
+                      className="text-[9.5px] text-sky-400 hover:text-sky-300 underline cursor-pointer"
+                      title="Usar o mesmo tamanho que está selecionado no gráfico agora"
+                    >
+                      Puxar do gráfico ({currentScaleLabel})
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    value={tempParams.boxSizeR ?? (currentScaleLabel ? parseInt(currentScaleLabel) : 10)}
+                    onChange={(e) =>
+                      setTempParams((p) => ({ ...p, boxSizeR: Number(e.target.value) || 10 }))
+                    }
+                    className="w-24 bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono font-bold focus:border-indigo-500 focus:outline-hidden"
+                  />
+                  <div className="flex items-center gap-1">
+                    {currentChoices.map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setTempParams((p) => ({ ...p, boxSizeR: r }))}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all cursor-pointer ${
+                          (tempParams.boxSizeR ?? (currentScaleLabel ? parseInt(currentScaleLabel) : 10)) === r
+                            ? 'bg-sky-600 text-white shadow-xs'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {r}R
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <span className="text-[9.5px] text-slate-500 mt-1 block">
+                  Define a granularidade e escala do tijolo Renko utilizado para os cálculos deste modelo.
+                </span>
+              </div>
+
+              {/* 2. Lote / Contratos */}
+              <div className="bg-slate-950/60 p-2.5 rounded border border-slate-800">
                 <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  Lote / Contratos:
+                  Lote Operacional (Contratos):
                 </label>
                 <input
                   type="number"
@@ -356,117 +539,203 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
                   onChange={(e) =>
                     setTempParams((p) => ({ ...p, contracts: Number(e.target.value) || 1 }))
                   }
-                  className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
                 />
               </div>
 
-              {/* Parâmetros Específicos por Tipo de Estratégia */}
-              {editingStrat.id.includes('retest') && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Recuo de Pullback (pontos):
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={tempParams.pullbackPoints ?? 25}
-                    onChange={(e) =>
-                      setTempParams((p) => ({ ...p, pullbackPoints: Number(e.target.value) || 0 }))
-                    }
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
-                  />
-                  <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    Distância de entrada no recuo técnico a partir do fechamento do box.
-                  </span>
+              {/* 3. Stop Loss & Take Profit */}
+              <div className="bg-slate-950/60 p-2.5 rounded border border-slate-800">
+                <div className="text-[11px] font-semibold text-slate-300 mb-2 flex items-center gap-1.5">
+                  <Crosshair className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Alvos e Proteção (Pontos)</span>
                 </div>
-              )}
-
-              {(editingStrat.id.includes('scalper') || editingStrat.id.includes('retest')) && (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      Alvo (pontos):
-                    </label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={tempParams.scalpTargetPoints ?? 50}
-                      onChange={(e) =>
-                        setTempParams((p) => ({ ...p, scalpTargetPoints: Number(e.target.value) || 0 }))
-                      }
-                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
                       Stop Loss (pts):
                     </label>
                     <input
                       type="number"
                       step="0.5"
-                      value={tempParams.scalpStopPoints ?? 50}
-                      onChange={(e) =>
-                        setTempParams((p) => ({ ...p, scalpStopPoints: Number(e.target.value) || 0 }))
-                      }
-                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                      value={tempParams.stopLossPoints ?? tempParams.scalpStopPoints ?? 0}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) || 0;
+                        setTempParams((p) => ({ ...p, stopLossPoints: val, scalpStopPoints: val }));
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
                     />
-                  </div>
-                </div>
-              )}
-
-              {editingStrat.id.includes('trend') && (
-                <>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      Lookback Tendência Fluxo (boxes):
-                    </label>
-                    <input
-                      type="number"
-                      min="5"
-                      max="100"
-                      value={tempParams.trendLookback ?? 20}
-                      onChange={(e) =>
-                        setTempParams((p) => ({ ...p, trendLookback: Number(e.target.value) || 20 }))
-                      }
-                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
-                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">0 = saída na virada</span>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      Trailing Stop (pontos):
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
+                      Take Profit (pts):
                     </label>
                     <input
                       type="number"
                       step="0.5"
-                      value={tempParams.trailingStopPoints ?? 50}
+                      value={tempParams.takeProfitPoints ?? tempParams.scalpTargetPoints ?? 0}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) || 0;
+                        setTempParams((p) => ({ ...p, takeProfitPoints: val, scalpTargetPoints: val }));
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">0 = surfe contínuo</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. Breakeven (Gatilho e Offset) */}
+              <div className="bg-slate-950/60 p-2.5 rounded border border-slate-800">
+                <div className="text-[11px] font-semibold text-slate-300 mb-2 flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Breakeven (Trava no Ponto de Entrada)</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
+                      Gatilho de Ativação (pts):
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={tempParams.breakevenTriggerPoints ?? 0}
                       onChange={(e) =>
-                        setTempParams((p) => ({ ...p, trailingStopPoints: Number(e.target.value) || 0 }))
+                        setTempParams((p) => ({ ...p, breakevenTriggerPoints: Number(e.target.value) || 0 }))
                       }
-                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
                     />
                   </div>
-                </>
-              )}
-
-              {editingStrat.id.includes('pyramid') && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Teto de Pirâmides Consecutivas:
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    value={tempParams.maxPyramids ?? 3}
-                    onChange={(e) =>
-                      setTempParams((p) => ({ ...p, maxPyramids: Number(e.target.value) || 1 }))
-                    }
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
-                  />
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
+                      Offset de Lucro (pts):
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={tempParams.breakevenOffsetPoints ?? 0}
+                      onChange={(e) =>
+                        setTempParams((p) => ({ ...p, breakevenOffsetPoints: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                  </div>
                 </div>
-              )}
+                <span className="text-[9px] text-slate-500 mt-1 block">
+                  Ao atingir o gatilho, o Stop é puxado para a entrada + offset de pontos.
+                </span>
+              </div>
+
+              {/* 5. Trailing Stop (Ativação e Distância) */}
+              <div className="bg-slate-950/60 p-2.5 rounded border border-slate-800">
+                <div className="text-[11px] font-semibold text-slate-300 mb-2 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Trailing Stop (Perseguição Móvel)</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
+                      Ativação do Trailing (pts):
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={tempParams.trailingActivationPoints ?? tempParams.trailingStopPoints ?? 0}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) || 0;
+                        setTempParams((p) => ({ ...p, trailingActivationPoints: val, trailingStopPoints: val }));
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
+                      Distância do Preço (pts):
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={tempParams.trailingDistancePoints ?? tempParams.trailingStopPoints ?? 0}
+                      onChange={(e) =>
+                        setTempParams((p) => ({ ...p, trailingDistancePoints: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                  </div>
+                </div>
+                <span className="text-[9px] text-slate-500 mt-1 block">
+                  Conduz o stop móvel atrás do avanço favorável do box no MT5.
+                </span>
+              </div>
+
+              {/* 6. Parâmetros Específicos por Estratégia */}
+              {(editingStrat.id.includes('retest') ||
+                editingStrat.id.includes('trend') ||
+                editingStrat.id.includes('pyramid') ||
+                editingStrat.id.includes('mother')) && (
+                  <div className="bg-slate-950/60 p-2.5 rounded border border-slate-800 space-y-2">
+                    <div className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+                      <Sliders className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Parâmetros Técnicos do Modelo</span>
+                    </div>
+
+                    {editingStrat.id.includes('retest') && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">
+                          Recuo de Pullback Técnico (pts):
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={tempParams.pullbackPoints ?? 25}
+                          onChange={(e) =>
+                            setTempParams((p) => ({ ...p, pullbackPoints: Number(e.target.value) || 0 }))
+                          }
+                          className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                        />
+                      </div>
+                    )}
+
+                    {(editingStrat.id.includes('pyramid') || editingStrat.id.includes('mother')) && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">
+                          Teto de Pirâmides Consecutivas:
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="10"
+                          value={tempParams.maxPyramids ?? 3}
+                          onChange={(e) =>
+                            setTempParams((p) => ({ ...p, maxPyramids: Number(e.target.value) || 1 }))
+                          }
+                          className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                        />
+                      </div>
+                    )}
+
+                    {editingStrat.id.includes('trend') && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">
+                          Lookback Tendência de Fluxo (boxes):
+                        </label>
+                        <input
+                          type="number"
+                          min="5"
+                          max="100"
+                          value={tempParams.trendLookback ?? 20}
+                          onChange={(e) =>
+                            setTempParams((p) => ({ ...p, trendLookback: Number(e.target.value) || 20 }))
+                          }
+                          className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 font-mono focus:border-indigo-500 focus:outline-hidden"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
             </div>
 
+            {/* Rodapé de Ações do Modal */}
             <div className="flex items-center justify-end gap-2 mt-4 pt-3 border-t border-slate-800">
               <button
                 onClick={closeSettings}

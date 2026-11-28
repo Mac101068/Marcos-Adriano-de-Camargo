@@ -90,8 +90,8 @@ export const STRATEGY_EA_CATALOG: StrategyPairCatalogItem[] = [
   {
     id: 'PIRAMIDE_10R',
     folder: 'eas/piramide-10r',
-    name: '10R Pirâmide & Confluência',
-    shortName: 'Pirâmide 10R',
+    name: 'Pirâmide & Confluência',
+    shortName: 'Pirâmide',
     badge: 'PIRÂMIDE 50P',
     description: 'Adiciona pirâmides a cada bloco fechado na direção (TP 50p) + Ordem Mãe protegida no Breakeven ao bater TP da pirâmide e saída na virada de fluxo.',
     buyMagic: 201001,
@@ -177,8 +177,8 @@ export const STRATEGY_EA_CATALOG: StrategyPairCatalogItem[] = [
   {
     id: 'RETESTE_10R',
     folder: 'eas/reteste-10r',
-    name: '10R Padrão Institucional (Reteste)',
-    shortName: 'Reteste 10R',
+    name: 'Padrão Institucional (Reteste)',
+    shortName: 'Reteste',
     badge: 'RETESTE',
     description: 'Entrada no Reteste/Pullback na abertura do box, SL 100p, TP 150p, Parcial +50p com Breakeven (+5p offset) e Trailing Stop de 60→50 pts.',
     buyMagic: 204001,
@@ -207,8 +207,8 @@ export const STRATEGY_EA_CATALOG: StrategyPairCatalogItem[] = [
   {
     id: 'SCALPER_10R',
     folder: 'eas/scalper-10r',
-    name: '10R Scalper Agressivo',
-    shortName: 'Scalper 10R',
+    name: 'Scalper Agressivo',
+    shortName: 'Scalper',
     badge: 'ALTA VELOCIDADE',
     description: 'Entrada imediata a mercado no fechamento do box, alvo curto de 75 pts, Stop Loss de 75 pts, saída parcial em 35 pts e Delta agressivo (150 ctros).',
     buyMagic: 205001,
@@ -236,7 +236,7 @@ export const STRATEGY_EA_CATALOG: StrategyPairCatalogItem[] = [
   {
     id: 'TREND_10R',
     folder: 'eas/trend-10r',
-    name: '10R Trend Follower (Tendência Longa)',
+    name: 'Trend Follower (Tendência Longa)',
     shortName: 'Trend Follower',
     badge: 'LONGO ALVO',
     description: 'Pullback a 50% do box (25 pts), SL estendido de 150 pts, alvo longo de 250 pts, Trailing Stop de 100→75 pts e confluência de novo extremo CVD.',
