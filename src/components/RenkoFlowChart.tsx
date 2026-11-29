@@ -1027,10 +1027,13 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       ctx.fillStyle = '#71717a';
       ctx.font = isMobile ? '11px "Plus Jakarta Sans", sans-serif' : '13px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
+      const emptyMsg = !isRealMT5Connected
+        ? 'Ponte MT5 desconectada — inicie a ponte via .\\_reiniciar_ponte.ps1'
+        : `Aguardando ticks para formar ${
+            chartSeries === 'range' ? `Range ${rangePoints} pts` : chartSeries === 'tempo' ? `candles de ${formatTimeframe(timeframeSec)}` : `Renko ${renkoScaleLabel(renkoBoxPoints, asset)}`
+          }...`;
       ctx.fillText(
-        `Aguardando ticks para formar ${
-          chartSeries === 'range' ? `Range ${rangePoints} pts` : chartSeries === 'tempo' ? `candles de ${formatTimeframe(timeframeSec)}` : `Renko ${renkoScaleLabel(renkoBoxPoints, asset)}`
-        }...`,
+        emptyMsg,
         width / 2,
         height / 2
       );
