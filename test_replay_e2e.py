@@ -56,6 +56,7 @@ def teste_arm_robos_direcionais():
         checa("sem ORDERS_BLOCKED no ambiente, a ponte nasce TRAVADA", ponte.ORDERS_BLOCKED is True,
               f"ORDERS_BLOCKED={ponte.ORDERS_BLOCKED}")
     ambiente_antigo, modo_antigo = ponte.ORDERS_BLOCKED, ponte.REPLAY_MODE
+    armado_antigo, estados_antigos = ponte.BRIDGE_ARMED, ponte.CLIENT_STATES
 
     def pede_entrada(data):
         # Cada pedido nasce desarmado: é a condição do teste, não estado compartilhado.
@@ -63,7 +64,21 @@ def teste_arm_robos_direcionais():
         return ponte.check_trade_allowed(st, data, "ORDER_SEND")
 
     try:
+        # O ambiente é uma trava superior: ARM e desligar replay pela rede não a removem.
+        ponte.CLIENT_STATES = {"teste": {"armed": False}}
+        ponte.ORDERS_BLOCKED = True
+        ponte.REPLAY_MODE = True
+        ponte.set_bridge_armed(True)
+        checa("ARM não remove a trava ORDERS_BLOCKED do ambiente",
+              ponte.ORDERS_BLOCKED is True and ponte.ordens_bloqueadas() is True)
+        ponte.set_replay_mode(False)
+        checa("desligar replay pela interface não remove a trava do ambiente",
+              ponte.ORDERS_BLOCKED is True and ponte.ordens_bloqueadas() is True)
+        checa("ARM autenticado ainda sincroniza o estado dos clientes",
+              ponte.CLIENT_STATES["teste"]["armed"] is True)
+
         ponte.ORDERS_BLOCKED = ponte.REPLAY_MODE = False
+        ponte.CLIENT_STATES = estados_antigos
         for magic, comment in ((100001, "RCOMP_WIN"), (100002, "RVEND_WIN")):
             lib, mot = pede_entrada({"contracts": 1, "magic": magic, "comment": comment})
             checa(f"Robô {magic} entra sem ARM (magic + comentário)", lib, mot)
@@ -79,6 +94,8 @@ def teste_arm_robos_direcionais():
               not lib and "ORDERS_BLOCKED=1" in mot, mot)
     finally:
         ponte.ORDERS_BLOCKED, ponte.REPLAY_MODE = ambiente_antigo, modo_antigo
+        ponte.BRIDGE_ARMED = armado_antigo
+        ponte.CLIENT_STATES = estados_antigos
 
 
 class WsFake:

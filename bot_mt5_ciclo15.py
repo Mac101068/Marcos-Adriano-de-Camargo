@@ -900,14 +900,21 @@ BRIDGE_ARMED = False
 
 
 def set_bridge_armed(armed: bool):
-    global BRIDGE_ARMED, REPLAY_MODE, ORDERS_BLOCKED
+    global BRIDGE_ARMED, REPLAY_MODE
     BRIDGE_ARMED = bool(armed)
     if BRIDGE_ARMED:
         REPLAY_MODE = False
-        ORDERS_BLOCKED = False
     for st in CLIENT_STATES.values():
         if isinstance(st, dict):
             st["armed"] = BRIDGE_ARMED
+
+
+def set_replay_mode(enabled: bool):
+    """Altera o modo de replay sem permitir que a tela remova a trava de ambiente."""
+    global REPLAY_MODE
+    REPLAY_MODE = bool(enabled)
+    if not REPLAY_MODE:
+        set_bridge_armed(True)
 
 
 # ==============================================================================
@@ -4379,7 +4386,7 @@ async def send_today_session_backfill(websocket, target_symbol=None):
 async def ws_handler(websocket):
     global SYMBOL, ASSET_LABEL, ASSET_DECIMALS, ASSET_TICK_SIZE, ASSET_POINT_VALUE, BOX_POINTS, LAST_BACKFILL_PAYLOAD
     global AUTH_TOKEN, ORDER_MANAGER, RENKO_ENGINE, LAST_TICK_TIMES, LAST_BACKFILL_CACHE
-    global REPLAY_MODE, ORDERS_BLOCKED
+    global REPLAY_MODE
 
     peer = get_peer_ip(websocket)
 
@@ -4540,10 +4547,7 @@ async def ws_handler(websocket):
                     continue
 
                 wants = bool(data.get("on", True))
-                REPLAY_MODE = wants
-                if not wants:
-                    ORDERS_BLOCKED = False
-                    set_bridge_armed(True)
+                set_replay_mode(wants)
 
                 if REPLAY_MODE:
                     nota = ("MODO REPLAY/VALIDAÇÃO ligado: ticks, histórico, sinais e diário seguem "
