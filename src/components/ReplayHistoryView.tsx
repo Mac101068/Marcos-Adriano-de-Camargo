@@ -1,7 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { ReplayHistoryService, ReplaySessionRecord } from '../services/replayHistoryService';
 import { AssetId, ASSETS, pointsToBRL } from '../assets/assetRegistry';
-import { History, TrendingUp, TrendingDown, Trash2, Award, Calendar, BarChart2, ShieldAlert, CheckCircle2, ChevronRight, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { getRobotNameByMagic } from '../services/directionalRobotService';
+import { History, TrendingUp, TrendingDown, Trash2, Award, Calendar, BarChart2, ShieldAlert, CheckCircle2, ChevronRight, ArrowUpRight, ArrowDownRight, Bot } from 'lucide-react';
+
+function resolveRobotLabel(magic?: number): string {
+  if (!magic || magic === 102030) return 'Robô Principal (#102030)';
+  if (magic === 999999) return 'Manual (#999999)';
+  if (magic === 100001) return 'RoboCompra (#100001)';
+  if (magic === 100002) return 'RoboVenda (#100002)';
+  return `${getRobotNameByMagic(magic)} (#${magic})`;
+}
 
 interface ReplayHistoryViewProps {
   currentAssetId: AssetId;
@@ -261,6 +270,54 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                 </div>
               </div>
 
+              {/* Isolamento de PnL por Magic / Robô na Sessão de Replay */}
+              {(() => {
+                if (!selectedSession.orders || selectedSession.orders.length === 0) return null;
+                const map = new Map<number, { magic: number; name: string; trades: number; wins: number; pnl: number; pts: number }>();
+                for (const ord of selectedSession.orders) {
+                  const m = ord.magicNumber || 102030;
+                  const cur = map.get(m) || { magic: m, name: resolveRobotLabel(m), trades: 0, wins: 0, pnl: 0, pts: 0 };
+                  cur.trades++;
+                  const fin = ord.financialResult || 0;
+                  const pts = ord.pointsResult || 0;
+                  if (fin > 0) cur.wins++;
+                  cur.pnl += fin;
+                  cur.pts += pts;
+                  map.set(m, cur);
+                }
+                const magicList = Array.from(map.values()).sort((a, b) => b.pnl - a.pnl);
+                return (
+                  <div className="bg-slate-900/40 border border-slate-800 p-2.5 rounded-lg">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5 flex items-center gap-1.5">
+                      <Bot className="w-3.5 h-3.5 text-indigo-400" />
+                      Resultado Contábil Isolado por Robô (Magic)
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                      {magicList.map((item) => {
+                        const isWin = item.pnl >= 0;
+                        const wr = item.trades > 0 ? ((item.wins / item.trades) * 100).toFixed(0) : '0';
+                        return (
+                          <div key={item.magic} className="bg-slate-950/70 border border-slate-800/80 px-2.5 py-1.5 rounded flex items-center justify-between text-[11px] font-mono">
+                            <div className="truncate max-w-[150px]">
+                              <span className="font-semibold text-slate-200 block truncate" title={item.name}>{item.name}</span>
+                              <span className="text-[9px] text-slate-500 font-sans">{item.trades} trade(s) · {wr}% win</span>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className={`font-bold block ${isWin ? 'text-emerald-400' : 'text-red-400'}`}>
+                                {isWin ? '+' : ''}R$ {item.pnl.toFixed(2)}
+                              </span>
+                              <span className="text-[9px] text-slate-400 block">
+                                {item.pts > 0 ? '+' : ''}{item.pts.toFixed(1)} pts
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Tabela de Ordens da Sessão */}
               <div className="flex-1 flex flex-col min-h-[220px] bg-slate-900/50 border border-slate-800 rounded-lg overflow-hidden">
                 <div className="px-3 py-2 border-b border-slate-800 bg-slate-900/80 flex items-center justify-between">
@@ -280,6 +337,7 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                       <thead className="bg-slate-950/80 text-slate-400 sticky top-0 border-b border-slate-800">
                         <tr>
                           <th className="px-3 py-1.5 font-semibold">Hora</th>
+                          <th className="px-3 py-1.5 font-semibold">Robô (Magic)</th>
                           <th className="px-3 py-1.5 font-semibold">Lado</th>
                           <th className="px-3 py-1.5 font-semibold">Entrada</th>
                           <th className="px-3 py-1.5 font-semibold">Saída</th>
@@ -295,6 +353,11 @@ export const ReplayHistoryView: React.FC<ReplayHistoryViewProps> = ({ currentAss
                           return (
                             <tr key={ord.id || idx} className="hover:bg-slate-800/30 transition-colors">
                               <td className="px-3 py-1 text-slate-400">{ord.timeStr || '--:--:--'}</td>
+                              <td className="px-3 py-1">
+                                <span className="text-[10px] text-slate-300 font-mono bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-700/60 truncate max-w-[140px] inline-block" title={resolveRobotLabel(ord.magicNumber)}>
+                                  {resolveRobotLabel(ord.magicNumber)}
+                                </span>
+                              </td>
                               <td className="px-3 py-1">
                                 <span
                                   className={`px-1.5 py-0.2 rounded font-bold text-[10px] ${ord.type === 'BUY'

@@ -464,7 +464,6 @@ export const Header: React.FC<HeaderProps> = ({
     { tab: 'replayHistory', label: 'Histórico de Replays', icon: CalendarClock, title: 'Histórico contínuo e persistente de cada sessão de replay executada' },
     { tab: 'python', label: 'Código Python MT5', icon: FileCode },
     { tab: 'docs', label: 'Guia MT5', icon: BookOpen },
-    { tab: 'settings', label: 'Parâmetros', icon: Sliders, title: 'O ÚNICO editor de estratégia: ajusta os números da estratégia ATIVA e grava direto na biblioteca (banco único, espelha a boleta)' },
     ...(currentUser.role === 'ADMIN'
       ? [{ tab: 'admin' as TabId, label: 'Rede de Assinantes', icon: Users, title: 'Gestão da rede de assinantes (somente administrador)' }]
       : []),
@@ -538,21 +537,20 @@ export const Header: React.FC<HeaderProps> = ({
       <nav className="hidden lg:flex items-center gap-1 bg-slate-900/80 p-0.5 rounded-lg border border-slate-800 flex-1 justify-start ml-1">
         <MenuGroup label="Gráficos" icon={LineChart} items={chartItems} activeTab={activeTab} onSelect={setActiveTab} />
         <MenuGroup label="Análise" icon={BarChart2} items={analysisItems} activeTab={activeTab} onSelect={setActiveTab} />
+        <MenuGroup label="Sistema" icon={Settings} items={systemItems} activeTab={activeTab} onSelect={setActiveTab} rightAlign />
 
-        {/* Botão de Destaque Dedicado para a Aba dos Robôs EAs */}
+        {/* Atalho direto para o Painel de Parâmetros e Filtros do Robô Mãe */}
         <button
-          onClick={() => setActiveTab('eas')}
-          title="Acessar o Painel Central dos Robôs Hedge EAs (RoboCompra 100001 e RoboVenda 100002)"
-          className={`flex items-center gap-1.5 h-6 px-2.5 rounded-md text-[10px] leading-none font-bold transition-all whitespace-nowrap cursor-pointer ${activeTab === 'eas'
-            ? 'bg-indigo-600 text-white shadow-xs'
-            : 'text-indigo-400 hover:text-indigo-200 hover:bg-indigo-950/40'
+          onClick={() => setActiveTab('settings')}
+          title="Parâmetros do Robô Mãe: filtros quantitativos de fluxo, limiares de delta, alvos e memória operacional"
+          className={`flex items-center gap-1.5 h-6 px-2 rounded-md text-[10px] leading-none font-medium transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'settings'
+            ? 'bg-indigo-600 text-white font-semibold shadow-xs'
+            : 'text-indigo-300 hover:text-white hover:bg-indigo-950/60'
             }`}
         >
-          <Bot className="w-3.5 h-3.5" />
-          Hedge EAs
+          <Sliders className="w-3.5 h-3.5 text-indigo-400" />
+          <span>Parâmetros EA</span>
         </button>
-
-        <MenuGroup label="Sistema" icon={Settings} items={systemItems} activeTab={activeTab} onSelect={setActiveTab} rightAlign />
 
         {/* Atalho da janela "Dados" — controles do painel Renko em janela flutuante */}
         <button

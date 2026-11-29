@@ -12,7 +12,9 @@ import {
   RENKO_R_MAX,
   RENKO_R_MIN,
   resolveAsset,
+  type AssetId,
 } from '../assets/assetRegistry';
+import { ASSETS } from '../assets/assetRegistry';
 import { EaConfigService, toAssetKey } from '../services/eaConfigService';
 import { ShadowRobotPanel } from './ShadowRobotPanel';
 import { SHADOW_LABEL } from '../services/shadowRobotService';
@@ -37,13 +39,13 @@ import {
   BookmarkCheck,
   Plus,
   Trash2,
-  FileText,
   SlidersHorizontal,
   DollarSign,
-  AlertCircle,
   Cpu,
   Play,
-  Pause
+  Square,
+  Settings,
+  X,
 } from 'lucide-react';
 import { CollapsibleSection } from './CollapsibleSection';
 import { baixarPacoteAuditoria } from '../utils/auditExport';
@@ -85,6 +87,11 @@ interface AutomationPanelProps {
   directionalSnapshots?: { buy: DirectionalRobotSnapshot; sell: DirectionalRobotSnapshot };
   /** Ações para ativar/pausar cada robô direcional individualmente */
   onToggleDirectionalRobot?: (magic: DirectionalMagic) => void;
+  /** Estado de estratégias por ativo (para múltiplos ativos rodarem juntos) */
+  assetStrategies?: Record<'WIN' | 'WDO' | 'BIT', import('../types/assetStrategies').AssetStrategyState[]>;
+  onToggleStrategyActive?: (strategyId: string, assetKey?: 'WIN' | 'WDO' | 'BIT') => void;
+  /** Callback para sincronizar a seleção do ativo global da aplicação */
+  onSelectAsset?: (id: AssetId) => void;
 }
 
 /** Quantos tijolos cabem em N pontos (com o box editável, a conta nunca é mais "÷ 50"). */
@@ -170,6 +177,372 @@ const PresetRow: React.FC<{
   );
 };
 
+interface ModelStrategyItem {
+  id: string;
+  name: string;
+  targetAsset: 'WIN' | 'WDO' | 'BIT';
+  mode: 'PYRAMID_FLOW_CONFLUENCE' | 'PULLBACK_RETEST' | 'SIGNAL_STACK';
+  scaleR: string;
+  contracts: number;
+  slLabel: string;
+  tpLabel: string;
+  delta: number;
+  entryTypeLabel: string;
+  description: string;
+  configPatch: Partial<AutomationConfig>;
+  isCustom?: boolean;
+}
+
+const MODEL_STRATEGIES_BY_ASSET: Record<'WIN' | 'WDO' | 'BIT', ModelStrategyItem[]> = {
+  WDO: [
+    {
+      id: 'wdo-pyramid',
+      name: 'Pirâmide & Confluência (WDO)',
+      targetAsset: 'WDO',
+      mode: 'PYRAMID_FLOW_CONFLUENCE',
+      scaleR: '2.5R (2.5p)',
+      contracts: 1,
+      slLabel: 'Virada',
+      tpLabel: '5.0 pts',
+      delta: 15,
+      entryTypeLabel: 'A Mercado',
+      description: 'Compra/vende nos blocos a favor do fluxo com TP de 5 pts na pirâmide e surfe até inversão.',
+      configPatch: {
+        strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
+        assetId: 'WDO',
+        symbol: chartSymbolFor(ASSETS.WDO),
+        boxPoints: 2.5,
+        contracts: 1,
+        pyramidContracts: 1,
+        pyramidTpPoints: 5.0,
+        pyramidSlPoints: 0,
+        entryTriggerType: 'MARKET_ON_CLOSE',
+        minDeltaThreshold: 15,
+        stopLossPoints: 0,
+        takeProfitPoints: 0,
+        profileName: 'Pirâmide & Confluência — WDO',
+      },
+    },
+    {
+      id: 'wdo-pyramid-2box',
+      name: 'Pirâmide 2+50 sem Virada Cega (WDO)',
+      targetAsset: 'WDO',
+      mode: 'PYRAMID_FLOW_CONFLUENCE',
+      scaleR: '2.5R (2.5p)',
+      contracts: 1,
+      slLabel: 'Virada 2b',
+      tpLabel: '5.0 pts',
+      delta: 15,
+      entryTypeLabel: 'A Mercado',
+      description: 'Proteção contra ruído: só vira se o fluxo contrário confirmar em 2 boxes consecutivos.',
+      configPatch: {
+        strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
+        assetId: 'WDO',
+        symbol: chartSymbolFor(ASSETS.WDO),
+        boxPoints: 2.5,
+        contracts: 1,
+        pyramidContracts: 1,
+        pyramidTpPoints: 5.0,
+        flipConfirmBoxes: 2,
+        adaptiveThresholdEnabled: false,
+        minDeltaThreshold: 15,
+        profileName: 'Pirâmide 2+50 — WDO',
+      },
+    },
+    {
+      id: 'wdo-reteste',
+      name: 'Reteste na Abertura do Box (WDO)',
+      targetAsset: 'WDO',
+      mode: 'PULLBACK_RETEST',
+      scaleR: '2.5R (2.5p)',
+      contracts: 1,
+      slLabel: '2.5 pts',
+      tpLabel: '5.0 pts',
+      delta: 15,
+      entryTypeLabel: 'Limit Abertura',
+      description: 'Ordem Limitada na abertura do tijolo. SL de 2.5 pts e TP de 5.0 pts com Anti-Clímax.',
+      configPatch: {
+        strategyMode: 'PULLBACK_RETEST',
+        assetId: 'WDO',
+        symbol: chartSymbolFor(ASSETS.WDO),
+        boxPoints: 2.5,
+        contracts: 1,
+        entryTriggerType: 'PULLBACK_ENTRY',
+        pullbackTarget: 'BOX_OPEN',
+        pullbackCustomPoints: 2.5,
+        stopLossPoints: 2.5,
+        takeProfitPoints: 5.0,
+        minDeltaThreshold: 15,
+        profileName: 'Reteste Abertura — WDO',
+      },
+    },
+    {
+      id: 'wdo-scalper',
+      name: 'Scalper Micro Dólar (WDO)',
+      targetAsset: 'WDO',
+      mode: 'PULLBACK_RETEST',
+      scaleR: '2.5R (2.5p)',
+      contracts: 1,
+      slLabel: '2.5 pts',
+      tpLabel: '3.5 pts',
+      delta: 15,
+      entryTypeLabel: 'A Mercado',
+      description: 'Entrada rápida a mercado com alvo de 3.5 pts e Stop Loss de 2.5 pts.',
+      configPatch: {
+        strategyMode: 'PULLBACK_RETEST',
+        assetId: 'WDO',
+        symbol: chartSymbolFor(ASSETS.WDO),
+        boxPoints: 2.5,
+        contracts: 1,
+        entryTriggerType: 'MARKET_ON_CLOSE',
+        stopLossPoints: 2.5,
+        takeProfitPoints: 3.5,
+        minDeltaThreshold: 15,
+        profileName: 'Scalper Micro — WDO',
+      },
+    },
+    {
+      id: 'wdo-cv',
+      name: 'Acumulação por Sinal C/V (WDO)',
+      targetAsset: 'WDO',
+      mode: 'SIGNAL_STACK',
+      scaleR: '2.5R (2.5p)',
+      contracts: 1,
+      slLabel: 'Virada',
+      tpLabel: 'Virada',
+      delta: 15,
+      entryTypeLabel: 'A Mercado',
+      description: 'Acumula a cada box fechado no sentido do fluxo. Sinal contrário encerra todas.',
+      configPatch: {
+        strategyMode: 'SIGNAL_STACK',
+        assetId: 'WDO',
+        symbol: chartSymbolFor(ASSETS.WDO),
+        boxPoints: 2.5,
+        contracts: 1,
+        stopLossPoints: 0,
+        takeProfitPoints: 0,
+        minDeltaThreshold: 15,
+        profileName: 'C/V Acumulação — WDO',
+      },
+    },
+  ],
+  WIN: [
+    {
+      id: 'win-pyramid',
+      name: 'Pirâmide & Confluência (WIN)',
+      targetAsset: 'WIN',
+      mode: 'PYRAMID_FLOW_CONFLUENCE',
+      scaleR: '10R (50p)',
+      contracts: 1,
+      slLabel: 'Virada',
+      tpLabel: '50 pts',
+      delta: 300,
+      entryTypeLabel: 'A Mercado',
+      description: 'Compra/vende nos blocos a favor com TP de 50 pts na pirâmide e breakeven na mãe.',
+      configPatch: {
+        strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
+        assetId: 'WIN',
+        symbol: chartSymbolFor(ASSETS.WIN),
+        boxPoints: 50,
+        contracts: 1,
+        pyramidContracts: 1,
+        pyramidTpPoints: 50,
+        pyramidSlPoints: 0,
+        entryTriggerType: 'MARKET_ON_CLOSE',
+        minDeltaThreshold: 300,
+        stopLossPoints: 0,
+        takeProfitPoints: 0,
+        profileName: 'Pirâmide & Confluência',
+      },
+    },
+    {
+      id: 'win-pyramid-2box',
+      name: 'Pirâmide 2+50 sem Virada Cega (WIN)',
+      targetAsset: 'WIN',
+      mode: 'PYRAMID_FLOW_CONFLUENCE',
+      scaleR: '10R (50p)',
+      contracts: 1,
+      slLabel: 'Virada 2b',
+      tpLabel: '50 pts',
+      delta: 300,
+      entryTypeLabel: 'A Mercado',
+      description: 'Sinal isolado não vira a posição. Exige confirmação de 2 boxes de fluxo contrário.',
+      configPatch: {
+        strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
+        assetId: 'WIN',
+        symbol: chartSymbolFor(ASSETS.WIN),
+        boxPoints: 50,
+        contracts: 1,
+        pyramidContracts: 1,
+        pyramidTpPoints: 50,
+        flipConfirmBoxes: 2,
+        adaptiveThresholdEnabled: false,
+        minDeltaThreshold: 300,
+        profileName: 'Pirâmide 2+50 — WIN',
+      },
+    },
+    {
+      id: 'win-reteste',
+      name: 'Padrão Institucional Reteste (WIN)',
+      targetAsset: 'WIN',
+      mode: 'PULLBACK_RETEST',
+      scaleR: '10R (50p)',
+      contracts: 1,
+      slLabel: '100 pts',
+      tpLabel: '150 pts',
+      delta: 250,
+      entryTypeLabel: 'Limit Abertura',
+      description: 'Limitada na abertura do box, Parcial +50 pts com Breakeven (+5 pts) e Trailing.',
+      configPatch: {
+        strategyMode: 'PULLBACK_RETEST',
+        assetId: 'WIN',
+        symbol: chartSymbolFor(ASSETS.WIN),
+        boxPoints: 50,
+        contracts: 1,
+        entryTriggerType: 'PULLBACK_ENTRY',
+        pullbackTarget: 'BOX_OPEN',
+        stopLossPoints: 100,
+        takeProfitPoints: 150,
+        minDeltaThreshold: 250,
+        enablePartialExit: true,
+        partialPoints: 50,
+        partialContracts: 1,
+        moveStopToBreakevenOnPartial: true,
+        profileName: 'Padrão Institucional',
+      },
+    },
+    {
+      id: 'win-scalper',
+      name: 'Scalper Agressivo (WIN)',
+      targetAsset: 'WIN',
+      mode: 'PULLBACK_RETEST',
+      scaleR: '10R (50p)',
+      contracts: 1,
+      slLabel: '75 pts',
+      tpLabel: '75 pts',
+      delta: 150,
+      entryTypeLabel: 'A Mercado',
+      description: 'Entrada a mercado com alvo de 75 pts, parcial em 35 pts e Delta ágil de 150 ctros.',
+      configPatch: {
+        strategyMode: 'PULLBACK_RETEST',
+        assetId: 'WIN',
+        symbol: chartSymbolFor(ASSETS.WIN),
+        boxPoints: 50,
+        contracts: 1,
+        entryTriggerType: 'MARKET_ON_CLOSE',
+        stopLossPoints: 75,
+        takeProfitPoints: 75,
+        minDeltaThreshold: 150,
+        profileName: 'Scalper Agressivo',
+      },
+    },
+    {
+      id: 'win-cv',
+      name: 'Acumulação por Sinal C/V (WIN)',
+      targetAsset: 'WIN',
+      mode: 'SIGNAL_STACK',
+      scaleR: '10R (50p)',
+      contracts: 1,
+      slLabel: 'Virada',
+      tpLabel: 'Virada',
+      delta: 300,
+      entryTypeLabel: 'A Mercado',
+      description: 'Abre e acumula contratos por sinal C/V impresso na tela. Sinal oposto zera tudo.',
+      configPatch: {
+        strategyMode: 'SIGNAL_STACK',
+        assetId: 'WIN',
+        symbol: chartSymbolFor(ASSETS.WIN),
+        boxPoints: 50,
+        contracts: 1,
+        stopLossPoints: 0,
+        takeProfitPoints: 0,
+        minDeltaThreshold: 300,
+        profileName: 'C/V Acumulação — WIN',
+      },
+    },
+  ],
+  BIT: [
+    {
+      id: 'bit-pyramid',
+      name: '100R Fluxo & Pirâmide (BIT)',
+      targetAsset: 'BIT',
+      mode: 'PYRAMID_FLOW_CONFLUENCE',
+      scaleR: '100R (100p)',
+      contracts: 1,
+      slLabel: 'Virada',
+      tpLabel: '200 pts',
+      delta: 50,
+      entryTypeLabel: 'A Mercado',
+      description: 'Calibrado para Bitcoin Futuro (BIT): Box de 100 pts, TP de 200 pts na pirâmide e Delta 50.',
+      configPatch: {
+        strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
+        assetId: 'BTCBR',
+        symbol: chartSymbolFor(ASSETS.BTCBR),
+        boxPoints: 100,
+        contracts: 1,
+        pyramidContracts: 1,
+        pyramidTpPoints: 200,
+        pyramidSlPoints: 0,
+        entryTriggerType: 'MARKET_ON_CLOSE',
+        minDeltaThreshold: 50,
+        stopLossPoints: 0,
+        takeProfitPoints: 0,
+        profileName: '100R Fluxo — Bitcoin B3',
+      },
+    },
+    {
+      id: 'bit-reteste',
+      name: 'Reteste Pullback (BIT)',
+      targetAsset: 'BIT',
+      mode: 'PULLBACK_RETEST',
+      scaleR: '100R (100p)',
+      contracts: 1,
+      slLabel: '200 pts',
+      tpLabel: '400 pts',
+      delta: 50,
+      entryTypeLabel: 'Limit Abertura',
+      description: 'Entrada limitada na abertura do box com SL de 200 pts e TP de 400 pts.',
+      configPatch: {
+        strategyMode: 'PULLBACK_RETEST',
+        assetId: 'BTCBR',
+        symbol: chartSymbolFor(ASSETS.BTCBR),
+        boxPoints: 100,
+        contracts: 1,
+        entryTriggerType: 'PULLBACK_ENTRY',
+        pullbackTarget: 'BOX_OPEN',
+        stopLossPoints: 200,
+        takeProfitPoints: 400,
+        minDeltaThreshold: 50,
+        profileName: 'Reteste Pullback — BIT',
+      },
+    },
+    {
+      id: 'bit-cv',
+      name: 'Acumulação por Sinal C/V (BIT)',
+      targetAsset: 'BIT',
+      mode: 'SIGNAL_STACK',
+      scaleR: '100R (100p)',
+      contracts: 1,
+      slLabel: 'Virada',
+      tpLabel: 'Virada',
+      delta: 50,
+      entryTypeLabel: 'A Mercado',
+      description: 'Acumulação contínua por sinal no Bitcoin Futuro com zeragem na virada.',
+      configPatch: {
+        strategyMode: 'SIGNAL_STACK',
+        assetId: 'BTCBR',
+        symbol: chartSymbolFor(ASSETS.BTCBR),
+        boxPoints: 100,
+        contracts: 1,
+        stopLossPoints: 0,
+        takeProfitPoints: 0,
+        minDeltaThreshold: 50,
+        profileName: 'C/V Acumulação — BIT',
+      },
+    },
+  ],
+};
+
 export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   config,
   setConfig,
@@ -183,8 +556,11 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   onResetData,
   focusParam,
   onFocusParamConsumed,
-  directionalSnapshots,
-  onToggleDirectionalRobot,
+  directionalSnapshots: _directionalSnapshots,
+  onToggleDirectionalRobot: _onToggleDirectionalRobot,
+  assetStrategies,
+  onToggleStrategyActive,
+  onSelectAsset,
 }) => {
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [customProfiles, setCustomProfiles] = useState<ConfigPreset[]>(() =>
@@ -194,9 +570,89 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   const [newProfileName, setNewProfileName] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // ── Navegação por Abas Lógicas (Organização Limpa do EA) ──
+  type AutomationPanelTab = 'strategy' | 'filters' | 'risk' | 'schedule';
+  const [activeTab, setActiveTab] = useState<AutomationPanelTab>('strategy');
+
+  // Filtro de ativo nas linhas de modelos do Robô Mãe (sincronizado com a seleção)
+  const detectedAssetKey = toAssetKey(config.assetId || config.symbol);
+  const [modelAssetFilter, setModelAssetFilter] = useState<'WIN' | 'WDO' | 'BIT'>(detectedAssetKey);
+  useEffect(() => {
+    setModelAssetFilter(detectedAssetKey);
+  }, [detectedAssetKey]);
+
+  const handleSelectModelAsset = (key: 'WIN' | 'WDO' | 'BIT') => {
+    setModelAssetFilter(key);
+    if (onSelectAsset) {
+      const targetId: AssetId = key === 'BIT' ? 'BTCBR' : (key as AssetId);
+      onSelectAsset(targetId);
+    }
+  };
+
+  // Rastreamento dos modelos ativos independentes por ativo (Permite os 3 ativos rodarem juntos)
+  const [activeModelIds, setActiveModelIds] = useState<Record<'WIN' | 'WDO' | 'BIT', string>>(() => {
+    try {
+      const saved = localStorage.getItem('fluxo_active_model_by_asset');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return {
+      WIN: 'win-pyramid',
+      WDO: 'wdo-pyramid',
+      BIT: 'bit-pyramid',
+    };
+  });
+
+  const handleToggleModelActive = (item: ModelStrategyItem) => {
+    const isCurrentActive = activeModelIds[item.targetAsset] === item.id;
+    const nextActive = !isCurrentActive;
+
+    // 1. Atualiza o id do modelo ativo para aquele ativo
+    setActiveModelIds((prev) => {
+      const updated = { ...prev, [item.targetAsset]: nextActive ? item.id : '' };
+      try {
+        localStorage.setItem('fluxo_active_model_by_asset', JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+
+    // 2. Salva a configuração individualizada do ativo
+    const assetSavedCfg = EaConfigService.loadSavedConfigForAsset(item.targetAsset);
+    const updatedAssetCfg = {
+      ...assetSavedCfg,
+      ...item.configPatch,
+      active: nextActive,
+      lastSavedTimestamp: Date.now(),
+    };
+    EaConfigService.saveConfigForAsset(item.targetAsset, updatedAssetCfg);
+
+    // 3. Se for o ativo atualmente em foco na tela, atualiza a visão materializada
+    if (item.targetAsset === detectedAssetKey) {
+      if (onApplyConfigBundle) {
+        onApplyConfigBundle(updatedAssetCfg, item.name);
+      } else {
+        setConfig(updatedAssetCfg);
+        EaConfigService.saveConfig(updatedAssetCfg);
+      }
+    }
+
+    // 4. Sincroniza o Robô Mãe em assetStrategies para que o motor opere aquele ativo
+    if (onToggleStrategyActive) {
+      const motherStrat = assetStrategies?.[item.targetAsset]?.find(
+        (s) => s.id.includes('mother') || s.magic === 102030 || s.magic === 150201
+      );
+      if (motherStrat && motherStrat.isActive !== nextActive) {
+        onToggleStrategyActive(motherStrat.id, item.targetAsset);
+      }
+    }
+
+    showNotification(
+      nextActive
+        ? `⚡ ${item.name} ATIVADO em ${item.targetAsset}!`
+        : `⏸️ ${item.name} PAUSADO em ${item.targetAsset}.`
+    );
+  };
+
   // ── Escala do box: caixa editável (o slider de 25 em 25 pts não alcançava 8R/9R/29R) ──
-  // R em curso no teclado (null = refletir a config). A derivação dos dois campos vive logo após
-  // o `asset`, porque é a variação mínima dele que encaixa o valor digitado.
   const [boxRDraft, setBoxRDraft] = useState<string | null>(null);
   const [boxPtsDraft, setBoxPtsDraft] = useState<string | null>(null);
 
@@ -205,12 +661,10 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   const [renkoFlash, setRenkoFlash] = useState<boolean>(false);
   useEffect(() => {
     if (focusParam !== 'renkoBox') return;
-    // Consome ANTES de qualquer outra coisa: o token some do estado do App no mesmo commit, senão
-    // cada tick do feed re-renderizaria o painel e religaria o efeito (rolagem brigando com o usuário).
+    setActiveTab('strategy');
     onFocusParamConsumed?.();
     const el = renkoFieldRef.current;
     if (!el) return;
-    // Um frame de espera: o painel acabou de montar com a troca de aba, o layout ainda não fechou.
     const raf = window.requestAnimationFrame(() => {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       setRenkoFlash(true);
@@ -224,16 +678,86 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
   const builtInPresets = EaConfigService.getBuiltInPresets();
 
-  // Função utilitária para aplicar alterações e persistir automaticamente
+  // ── Sobrescrita de Parâmetros Customizados por Modelo (Engrenagem ⚙️) ──
+  const [modelCustomOverrides, setModelCustomOverrides] = useState<Record<string, Partial<AutomationConfig>>>(() => {
+    try {
+      const saved = localStorage.getItem('fluxo_model_custom_overrides');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return {};
+  });
+
+  const [editingModelItem, setEditingModelItem] = useState<ModelStrategyItem | null>(null);
+  const [editingModelParams, setEditingModelParams] = useState<Partial<AutomationConfig>>({});
+
+  const handleOpenModelConfig = (item: ModelStrategyItem) => {
+    const existingOverride = modelCustomOverrides[item.id] || {};
+    const basePatch = item.configPatch || {};
+    setEditingModelItem(item);
+    setEditingModelParams({
+      boxPoints: existingOverride.boxPoints ?? basePatch.boxPoints ?? config.boxPoints,
+      contracts: existingOverride.contracts ?? basePatch.contracts ?? config.contracts,
+      stopLossPoints: existingOverride.stopLossPoints ?? basePatch.stopLossPoints ?? config.stopLossPoints,
+      takeProfitPoints: existingOverride.takeProfitPoints ?? basePatch.takeProfitPoints ?? config.takeProfitPoints,
+      breakevenTriggerPoints: existingOverride.breakevenTriggerPoints ?? basePatch.breakevenTriggerPoints ?? (config as any).breakevenTriggerPoints ?? 0,
+      breakevenOffsetPoints: existingOverride.breakevenOffsetPoints ?? basePatch.breakevenOffsetPoints ?? config.breakevenOffsetPoints ?? 0,
+      trailingStop: existingOverride.trailingStop ?? basePatch.trailingStop ?? config.trailingStop ?? false,
+      trailingActivationPoints: existingOverride.trailingActivationPoints ?? basePatch.trailingActivationPoints ?? config.trailingActivationPoints ?? 0,
+      trailingDistancePoints: existingOverride.trailingDistancePoints ?? basePatch.trailingDistancePoints ?? config.trailingDistancePoints ?? 0,
+      minDeltaThreshold: existingOverride.minDeltaThreshold ?? basePatch.minDeltaThreshold ?? config.minDeltaThreshold,
+      entryTriggerType: existingOverride.entryTriggerType ?? basePatch.entryTriggerType ?? config.entryTriggerType ?? 'MARKET_ON_CLOSE',
+      pullbackTarget: existingOverride.pullbackTarget ?? basePatch.pullbackTarget ?? config.pullbackTarget ?? 'BOX_OPEN',
+      flowTrendFilterEnabled: existingOverride.flowTrendFilterEnabled ?? basePatch.flowTrendFilterEnabled ?? config.flowTrendFilterEnabled ?? true,
+      antiClimaxFilterEnabled: existingOverride.antiClimaxFilterEnabled ?? basePatch.antiClimaxFilterEnabled ?? config.antiClimaxFilterEnabled ?? true,
+      exhaustionFilterEnabled: existingOverride.exhaustionFilterEnabled ?? basePatch.exhaustionFilterEnabled ?? config.exhaustionFilterEnabled ?? true,
+      consolidationFilterEnabled: existingOverride.consolidationFilterEnabled ?? basePatch.consolidationFilterEnabled ?? config.consolidationFilterEnabled ?? true,
+    });
+  };
+
+  const handleSaveModelConfig = () => {
+    if (!editingModelItem) return;
+    const modelId = editingModelItem.id;
+    const updatedOverrides = {
+      ...modelCustomOverrides,
+      [modelId]: editingModelParams,
+    };
+    setModelCustomOverrides(updatedOverrides);
+    try {
+      localStorage.setItem('fluxo_model_custom_overrides', JSON.stringify(updatedOverrides));
+    } catch {}
+
+    // Se este modelo for o atualmente ativo no ativo, aplica na hora no config ativo!
+    const isCurActive = activeModelIds[editingModelItem.targetAsset] === modelId;
+    if (isCurActive) {
+      const merged = { ...config, ...editingModelParams, lastSavedTimestamp: Date.now() };
+      setConfig(merged);
+      EaConfigService.saveConfig(merged);
+      EaConfigService.saveConfigForAsset(editingModelItem.targetAsset, merged);
+      if (onPatchStrategy) {
+        onPatchStrategy(editingModelParams);
+      }
+    }
+
+    // Se for um perfil customizado criado pelo operador (como Mac), atualiza o perfil salvo
+    if (editingModelItem.isCustom) {
+      const cleanName = editingModelItem.name.replace(' (Operador)', '');
+      EaConfigService.saveCustomProfile(cleanName, {
+        ...config,
+        ...editingModelParams,
+      });
+      setCustomProfiles(EaConfigService.getCustomProfiles());
+    }
+
+    showNotification(`⚙️ Parâmetros de "${editingModelItem.name}" salvos com sucesso!`);
+    setEditingModelItem(null);
+  };
+
+  // Função utilitária para aplicar alterações e persistir automaticamente em todas as camadas
   const handleConfigChange = <K extends keyof AutomationConfig>(
     key: K,
     value: AutomationConfig[K]
   ) => {
-    // Fase A: roteia pelo funil da estratégia ativa (write-through na biblioteca + materialização).
-    if (onPatchStrategy) {
-      onPatchStrategy({ [key]: value } as Partial<AutomationConfig>);
-      return;
-    }
+    // 1. Atualiza e persiste o estado local imediatamente
     setConfig((prev) => {
       const updated: AutomationConfig = {
         ...prev,
@@ -241,8 +765,15 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         lastSavedTimestamp: Date.now(),
       };
       EaConfigService.saveConfig(updated);
+      const aKey = toAssetKey(updated.assetId || updated.symbol);
+      EaConfigService.saveConfigForAsset(aKey, updated);
       return updated;
     });
+
+    // 2. Repassa patch para sincronizar com a biblioteca de estratégias e o MT5
+    if (onPatchStrategy) {
+      onPatchStrategy({ [key]: value } as Partial<AutomationConfig>);
+    }
   };
 
   const showNotification = (msg: string) => {
@@ -253,9 +784,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   };
 
   const handleManualSave = () => {
+    const aKey = toAssetKey(config.assetId || config.symbol);
     const res = EaConfigService.saveConfig(config);
+    EaConfigService.saveConfigForAsset(aKey, config);
+    if (onPatchStrategy) {
+      onPatchStrategy(config);
+    }
     if (res.success) {
-      showNotification('✅ Configuração do EA registrada e salva na memória local!');
+      showNotification(`✅ Configuração do EA [${aKey}] registrada e salva na memória local!`);
     }
   };
 
@@ -263,31 +799,35 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     const updated: AutomationConfig = {
       ...preset.config,
       profileName: preset.name,
-      // Aplicar um perfil carrega números, não liga o mercado: o boot permanece parado (regra do
-      // projeto) e quem quiser operar usa o On do header.
       active: false,
       lastSavedTimestamp: Date.now(),
     };
     if (onApplyConfigBundle) {
-      // Banco único: o perfil entra como estratégia da biblioteca e o config vira a visão dela.
       onApplyConfigBundle(updated, preset.name);
       showNotification(`⚡ Perfil "${preset.name}" virou estratégia ativa na biblioteca (Robô pausado).`);
       return;
     }
     setConfig(updated);
     EaConfigService.saveConfig(updated);
+    const aKey = toAssetKey(updated.assetId || updated.symbol);
+    EaConfigService.saveConfigForAsset(aKey, updated);
     showNotification(`⚡ Perfil "${preset.name}" carregado e registrado no EA!`);
   };
+
   const handleCreateCustomProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProfileName.trim()) return;
 
-    const created = EaConfigService.saveCustomProfile(newProfileName.trim(), config);
+    const targetAssetId: AssetId = modelAssetFilter === 'BIT' ? 'BTCBR' : modelAssetFilter;
+    const created = EaConfigService.saveCustomProfile(newProfileName.trim(), {
+      ...config,
+      assetId: targetAssetId,
+    });
     setCustomProfiles(EaConfigService.getCustomProfiles());
     handleConfigChange('profileName', created.name);
     setNewProfileName('');
     setShowSaveProfileModal(false);
-    showNotification(`⭐ Perfil do Operador "${created.name}" salvo com sucesso!`);
+    showNotification(`⭐ Perfil "${created.name}" salvo e integrado aos Modelos do Robô Mãe!`);
   };
 
   const [profileToDelete, setProfileToDelete] = useState<{ id: string; name: string } | null>(null);
@@ -309,12 +849,8 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
   const confirmResetToDefaults = () => {
     const def = EaConfigService.resetToDefault();
-    // O que a fábrica entrega hoje é a Pirâmide & Confluência sem SL/TP fixos (ver DEFAULT_EA_CONFIG),
-    // então a estratégia criada no banco tem nome que diz isso — não colide com os cards de perfil.
     const name = 'Padrão de Fábrica (Pirâmide 10R)';
     if (onApplyConfigBundle) {
-      // O padrão NÃO apaga a sua estratégia: ele entra como a estratégia homônima do banco e é
-      // ativado. A que estava em uso continua inteira no Estúdio, com os seus números.
       onApplyConfigBundle({ ...def, profileName: name, active: false }, name);
       setShowResetConfirmModal(false);
       showNotification(`🔄 Padrão de fábrica carregado como estratégia "${name}" (Robô pausado).`);
@@ -322,7 +858,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     }
     const paused = { ...def, profileName: name, active: false };
     setConfig(paused);
-    EaConfigService.saveConfig(paused); // persiste pausado: o resetToDefault() de cima gravou active:true
+    EaConfigService.saveConfig(paused);
     setShowResetConfirmModal(false);
     showNotification('🔄 Configurações restauradas para o padrão de fábrica (Robô pausado).');
   };
@@ -350,16 +886,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         const imported = EaConfigService.importConfigFromJson(content);
         const name = imported.profileName || 'Configuração Importada';
         if (onApplyConfigBundle) {
-          // O JSON importado é um conjunto fechado de números: vira estratégia no banco (reusa a
-          // homônima, senão cria) em vez de só por cima do config.
           onApplyConfigBundle({ ...imported, active: false }, name);
           showNotification(`⬆️ "${name}" importada para a biblioteca e ativada (Robô pausado).`);
           return;
         }
         setConfig({ ...imported, active: false });
-        EaConfigService.saveConfig({ ...imported, active: false }); // o import gravou com o default active:true
+        EaConfigService.saveConfig({ ...imported, active: false });
         showNotification('⬆️ Configuração importada e registrada com sucesso!');
-      } catch (err) {
+      } catch (_err) {
         showNotification('❌ Erro ao importar arquivo JSON: formato inválido.');
       }
     };
@@ -369,8 +903,6 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     }
   };
 
-  // Números do ativo da estratégia (R$/ponto e tick). Só converte e rotula: nenhum parâmetro,
-  // campo ou ordem desta tela muda por causa disso.
   const asset = resolveAsset(config.symbol, config.assetId);
   const isWdo = Boolean(
     asset?.id?.toUpperCase().includes('WDO') ||
@@ -383,8 +915,6 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   const slFinancial = pointsToBRL(config.stopLossPoints, config.contracts, asset).toFixed(2);
   const tpFinancial = pointsToBRL(config.takeProfitPoints, config.contracts, asset).toFixed(2);
 
-  // O operador digita em R (a língua dele) ou nos pontos (a unidade do motor); a config guarda
-  // sempre pontos, encaixados na variação mínima do ativo. Os dois campos se acompanham.
   const currentRenkoR = renkoRFromBoxPoints(config.boxPoints, asset);
   const tick = asset.tickSize > 0 ? asset.tickSize : 1;
   const pendingR = (() => {
@@ -399,7 +929,6 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     if (!Number.isFinite(n) || n <= 0) return null;
     return clampBoxPoints(n, asset);
   })();
-  // enquanto um dos campos está sendo digitado, o outro mostra o resultado que vai sair
   const targetPts = pendingPts ?? (pendingR !== null ? boxPointsForR(pendingR, asset) : null);
   const displayedR = boxRDraft ?? String(targetPts !== null ? renkoRFromBoxPoints(targetPts, asset) : currentRenkoR);
   const displayedPts = boxPtsDraft ?? String(targetPts !== null ? targetPts : config.boxPoints);
@@ -423,7 +952,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     : 'Registrado Agora';
 
   return (
-    <div className="flex flex-col h-full bg-slate-950 border border-slate-800/80 rounded-lg p-3 sm:p-5 overflow-y-auto space-y-6">
+    <div className="flex flex-col h-full bg-slate-950 border border-slate-800/80 rounded-lg p-3 sm:p-5 overflow-y-auto space-y-4">
       {/* Toast de Confirmação de Registro */}
       {saveToast && (
         <div className="fixed top-16 right-4 z-50 flex items-center gap-2.5 bg-emerald-950/95 border border-emerald-500/60 text-emerald-200 px-4 py-2.5 rounded-lg shadow-xl text-xs font-semibold animate-in fade-in slide-in-from-top-2 duration-200">
@@ -498,8 +1027,6 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
           <button
             onClick={() => {
-              // Junta rodadas, ordens e fita real num JSON só. Download local: nada sai da máquina
-              // sem o operador entregar o arquivo.
               const nome = baixarPacoteAuditoria();
               showNotification(`📦 Auditoria exportada: ${nome}`);
             }}
@@ -652,757 +1179,774 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         </div>
       )}
 
-      {/* SELEÇÃO DE PERFIS ESTRATÉGICOS PRONTOS — uma linha por perfil, fechada por padrão */}
-      <CollapsibleSection
-        title="Perfis de Configuração Rápida (1-clique)"
-        icon={SlidersHorizontal}
-        trailing={
-          <span className="text-[10px] font-mono text-slate-500 shrink-0">
-            {builtInPresets.length + customProfiles.length} perfis
-          </span>
-        }
-        summary={`em uso: ${config.profileName || '—'} · abrir e tocar num perfil aplica na hora`}
-      >
-        <div className="flex flex-col gap-1.5">
-          {(() => {
-            const currentAssetKey = toAssetKey(config.assetId || config.symbol);
-            const homologadosPresets = builtInPresets.filter((p) => (p.targetAsset || 'WIN') === currentAssetKey);
-            const outrosPresets = builtInPresets.filter((p) => (p.targetAsset || 'WIN') !== currentAssetKey);
-            return (
-              <>
-                {homologadosPresets.length > 0 && (
-                  <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider px-1 pt-1 pb-0.5 flex items-center gap-1.5">
-                    <span>🎯 Homologados para {currentAssetKey}</span>
-                  </div>
-                )}
-                {homologadosPresets.map((p) => (
-                  <PresetRow
-                    key={p.id}
-                    preset={p}
-                    accent="emerald"
-                    isCurrent={config.profileName === p.name}
-                    onApply={() => handleApplyPreset(p)}
-                  />
-                ))}
-
-                {outrosPresets.length > 0 && (
-                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider px-1 pt-2 pb-0.5 flex items-center gap-1.5">
-                    <span>🌐 Demais Ativos</span>
-                  </div>
-                )}
-                {outrosPresets.map((p) => (
-                  <PresetRow
-                    key={p.id}
-                    preset={p}
-                    accent="neutral"
-                    isCurrent={config.profileName === p.name}
-                    onApply={() => handleApplyPreset(p)}
-                  />
-                ))}
-              </>
-            );
-          })()}
-
-          {/* Perfis Salvos pelo Usuário */}
-          {customProfiles.map((cp) => (
-            <PresetRow
-              key={cp.id}
-              preset={cp}
-              accent="neutral"
-              isCurrent={config.profileName === cp.name}
-              onApply={() => handleApplyPreset(cp)}
-              onDelete={() => setProfileToDelete({ id: cp.id, name: cp.name })}
-            />
-          ))}
-        </div>
-      </CollapsibleSection>
-
-      {/* ========================================================================= */}
-      {/* SELETOR PRINCIPAL DA MODALIDADE DE ESTRATÉGIA QUANTITATIVA                */}
-      {/* ========================================================================= */}
-      <div className="bg-slate-900/90 border border-emerald-500/30 p-4 rounded-xl space-y-3.5 shadow-lg">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-lg bg-emerald-500/20 text-emerald-400">
-              <Zap className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-xs font-bold text-slate-100 uppercase tracking-wider">
-                Modalidade de Estratégia Quantitativa Ativa
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Selecione como o robô deve orquestrar as ordens no fechamento de cada tijolo Renko
-              </p>
-            </div>
-          </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 self-start sm:self-auto">
+      {/* SELETOR DE ABAS PRINCIPAIS DO PAINEL — LINHA AMPLIADA E DESTACADA */}
+      <div className="flex items-center gap-2.5 p-2 sm:p-2.5 bg-slate-900/95 border border-slate-800 rounded-xl overflow-x-auto shadow-md">
+        <button
+          type="button"
+          onClick={() => setActiveTab('strategy')}
+          className={`flex items-center gap-2.5 px-4 sm:px-5 py-3 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shadow-xs ${
+            activeTab === 'strategy'
+              ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/60 shadow-md ring-1 ring-emerald-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 border border-transparent'
+          }`}
+        >
+          <Zap className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400 shrink-0" />
+          <span>1. Estratégia & Gatilhos</span>
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 text-slate-200 border border-slate-700 font-bold ml-1">
             {config.strategyMode === 'SIGNAL_STACK'
-              ? '🅲🆅 ACUMULAÇÃO POR SINAL (C/V)'
+              ? 'C/V'
               : config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE'
-              ? (config.flipConfirmBoxes ?? 1) > 1
-                ? `🛡️ PIRÂMIDE SEM VIRADA CEGA (CONFIRMA ${config.flipConfirmBoxes} BOXES)`
-                : '🚀 PIRÂMIDE FLUXO & RENKO (TP 50P + SURFE)'
-              : '🎯 RETESTE / PULLBACK CLÁSSICO'}
+              ? 'Pirâmide'
+              : 'Reteste'}
           </span>
-        </div>
+        </button>
 
-        {/* SELETOR VISÍVEL: a estratégia ativa em três botões grandes, no topo do painel.
-            Antes ela só aparecia como um chip pequeno e era fácil não perceber que o clique
-            não trocou de gestão. */}
-        <div className="flex flex-wrap gap-2 mb-3">
-          {([
-            { id: 'SIGNAL_STACK', label: '🅲🆅 Acumulação C/V', cls: 'amber' },
-            { id: 'PYRAMID_FLOW_CONFLUENCE', label: '🚀 Pirâmide', cls: 'emerald' },
-            { id: 'PULLBACK_RETEST', label: '🎯 Reteste', cls: 'neutral' },
-          ] as const).map((opt) => {
-            const ativo = config.strategyMode === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  if (onPatchStrategy) onPatchStrategy({ strategyMode: opt.id } as Partial<AutomationConfig>);
-                  else handleConfigChange('strategyMode', opt.id);
-                }}
-                className={`px-3 py-1.5 rounded-md text-[11px] font-bold border transition-all ${
-                  ativo
-                    ? 'bg-slate-100 text-slate-900 border-slate-100 shadow'
-                    : 'bg-slate-950/60 text-slate-300 border-slate-700 hover:border-slate-500'
-                }`}
-              >
-                {opt.label}
-                {ativo ? ' ✓' : ''}
-              </button>
-            );
-          })}
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('filters')}
+          className={`flex items-center gap-2.5 px-4 sm:px-5 py-3 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shadow-xs ${
+            activeTab === 'filters'
+              ? 'bg-sky-500/25 text-sky-300 border border-sky-500/60 shadow-md ring-1 ring-sky-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 border border-transparent'
+          }`}
+        >
+          <Activity className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400 shrink-0" />
+          <span>2. Filtros de Fluxo</span>
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 text-slate-200 border border-slate-700 font-bold ml-1">
+            Δ ±{config.minDeltaThreshold}
+          </span>
+        </button>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {/* Opção 1: Pirâmide com Confluência de Fluxo */}
-          <div
-            onClick={() => handleConfigChange('strategyMode', 'PYRAMID_FLOW_CONFLUENCE')}
-            className={`p-3.5 rounded-lg border text-left cursor-pointer transition-all ${
-              config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE'
-                ? 'bg-emerald-950/40 border-emerald-500 ring-1 ring-emerald-500/50 shadow-md'
-                : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 hover:bg-slate-900'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-bold font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
-                ESTRATÉGIA SOLICITADA
-              </span>
-              {config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE' && (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-400">
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  EM EXECUÇÃO
-                </span>
-              )}
-            </div>
-            <h4 className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-              <span>🚀 Pirâmide com Confluência de Fluxo & Renko 10R</span>
-            </h4>
-            <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">
-              Compra a cada bloco verde fechado (+50 pts TP na pirâmide), mantendo a entrada principal aberta surfando a tendência até a virada de fluxo. Zeragem total por inversão sem SL fixo.
-            </p>
-            <div className="mt-2.5 pt-2 border-t border-slate-800 text-[10px] font-mono text-emerald-400/90 flex flex-wrap gap-x-3 gap-y-1">
-              <span>✓ TP Pirâmide: +50 pts</span>
-              <span>✓ Principal: Surfe Contínuo</span>
-              <span>✓ Saída: Inversão de Fluxo</span>
-            </div>
-          </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('risk')}
+          className={`flex items-center gap-2.5 px-4 sm:px-5 py-3 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shadow-xs ${
+            activeTab === 'risk'
+              ? 'bg-amber-500/25 text-amber-300 border border-amber-500/60 shadow-md ring-1 ring-amber-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 border border-transparent'
+          }`}
+        >
+          <Shield className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 shrink-0" />
+          <span>3. Gestão de Risco & Alvos</span>
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 text-slate-200 border border-slate-700 font-bold ml-1">
+            SL/TP & Trailing
+          </span>
+        </button>
 
-          {/* Opção 3: gestão validada no laboratório de tick real */}
-          <div
-            onClick={() => {
-              // A gestão 2+50 é um PACOTE: estratégia, limiar fixo, confirmação de 2 boxes e TP.
-              // Aplicar um campo só deixaria a tela num estado que não é nenhuma das duas.
-              // A GESTÃO vem no pacote; a ESCALA fica como está. Medido em tick real, a escala
-              // 15R perde da 10R (R$ 3.608 contra R$ 9.427 e drawdown 3x maior), então sobrescrever
-              // o box do operador seria trocar uma decisão dele por um número pior.
-              const pacote = {
-                strategyMode: 'PYRAMID_FLOW_CONFLUENCE' as const,
-                adaptiveThresholdEnabled: false,
-                flipConfirmBoxes: 2,
-                pyramidTpPoints: 50,
-              };
-              if (onPatchStrategy) {
-                onPatchStrategy(pacote);
-              } else {
-                Object.entries(pacote).forEach(([k, v]) =>
-                  handleConfigChange(k as keyof AutomationConfig, v as AutomationConfig[keyof AutomationConfig])
-                );
-              }
-            }}
-            className={`p-3.5 rounded-lg border text-left cursor-pointer transition-all ${
-              config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE' && (config.flipConfirmBoxes ?? 1) > 1
-                ? 'bg-sky-950/40 border-sky-500 ring-1 ring-sky-500/50 shadow-md'
-                : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 hover:bg-slate-900'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-bold font-mono px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
-                VALIDADA EM TICK REAL
-              </span>
-              {config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE' && (config.flipConfirmBoxes ?? 1) > 1 && (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-sky-400">
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  EM EXECUÇÃO
-                </span>
-              )}
-            </div>
-            <h4 className="text-xs font-bold text-slate-100">
-              🛡️ Pirâmide sem Virada Cega (gestão 2+50)
-            </h4>
-            <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">
-              A ordem mãe só é encerrada quando o fluxo contrário confirma em 2 boxes. Sinal isolado não vira a perna. TP de 50 pts por pirâmide e limiar de delta fixo.
-            </p>
-            <div className="mt-2.5 pt-2 border-t border-slate-800 text-[10px] font-mono text-sky-400/90 flex flex-wrap gap-x-3 gap-y-1">
-              <span>✓ Virada: 2 boxes</span>
-              <span>✓ TP Pirâmide: 50 pts</span>
-              <span>✓ Limiar: fixo</span>
-              <span>✓ Escala: livre (medida melhor em 10R)</span>
-            </div>
-          </div>
-
-          {/* Opção 4: Acumulação por Sinal (C/V) — leitura literal da tela */}
-          <div
-            onClick={() => {
-              if (onPatchStrategy) {
-                onPatchStrategy({ strategyMode: 'SIGNAL_STACK' } as Partial<AutomationConfig>);
-              } else {
-                handleConfigChange('strategyMode', 'SIGNAL_STACK');
-              }
-            }}
-            className={`p-3.5 rounded-lg border text-left cursor-pointer transition-all ${
-              config.strategyMode === 'SIGNAL_STACK'
-                ? 'bg-amber-950/40 border-amber-500 ring-1 ring-amber-500/50 shadow-md'
-                : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 hover:bg-slate-900'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-bold font-mono px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
-                C / V DIRETO DA TELA
-              </span>
-              {config.strategyMode === 'SIGNAL_STACK' && (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-amber-400">
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  EM EXECUÇÃO
-                </span>
-              )}
-            </div>
-            <h4 className="text-xs font-bold text-slate-100">
-              🅲🆅 Acumulação por Sinal
-            </h4>
-            <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">
-              Abre 1 contrato a cada C ou V impresso no gráfico. Sinal repetido acumula mais um na mesma direção; o sinal oposto fecha todos de uma vez. Sem TP, sem stop: a saída é a virada.
-            </p>
-            <div className="mt-2.5 pt-2 border-t border-slate-800 text-[10px] font-mono text-amber-400/90 flex flex-wrap gap-x-3 gap-y-1">
-              <span>✓ C = compra · V = venda</span>
-              <span>✓ Acumula no mesmo lado</span>
-              <span>✓ Oposto fecha tudo</span>
-            </div>
-          </div>
-
-          {/* Opção 2: Pullback / Reteste Tradicional */}
-          <div
-            onClick={() => handleConfigChange('strategyMode', 'PULLBACK_RETEST')}
-            className={`p-3.5 rounded-lg border text-left cursor-pointer transition-all ${
-              config.strategyMode === 'PULLBACK_RETEST'
-                ? 'bg-neutral-950/40 border-neutral-500 ring-1 ring-neutral-500/50 shadow-md'
-                : 'bg-slate-950/60 border-slate-800 hover:border-slate-700 hover:bg-slate-900'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-bold font-mono px-1.5 py-0.5 rounded bg-neutral-500/20 text-neutral-300">
-                CLÁSSICO
-              </span>
-              {config.strategyMode === 'PULLBACK_RETEST' && (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-neutral-400">
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  EM EXECUÇÃO
-                </span>
-              )}
-            </div>
-            <h4 className="text-xs font-bold text-slate-100">
-              🎯 Reteste na Abertura do Box (Pullback Limite)
-            </h4>
-            <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">
-              Posiciona ordem limitada na abertura do bloco (50 pts de retorno). Saída parcial em +50 pts com Breakeven protegido e SL fixo de 100 pts.
-            </p>
-            <div className="mt-2.5 pt-2 border-t border-slate-800 text-[10px] font-mono text-neutral-400/90 flex flex-wrap gap-x-3 gap-y-1">
-              <span>✓ Ordem Limitada</span>
-              <span>✓ SL: 100 pts</span>
-              <span>✓ Parcial + Breakeven</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Parâmetros específicos removidos daqui — vivem no bloco dedicado da estratégia ativa abaixo */}
+        <button
+          type="button"
+          onClick={() => setActiveTab('schedule')}
+          className={`flex items-center gap-2.5 px-4 sm:px-5 py-3 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shadow-xs ${
+            activeTab === 'schedule'
+              ? 'bg-purple-500/25 text-purple-300 border border-purple-500/60 shadow-md ring-1 ring-purple-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 border border-transparent'
+          }`}
+        >
+          <Clock className="w-4 h-4 sm:w-5 sm:h-5 text-purple-400 shrink-0" />
+          <span>4. Horários B3 & Execução</span>
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 text-slate-200 border border-slate-700 font-bold ml-1">
+            {config.tradingHoursEnabled ? `${config.tradingStartTime}-${config.tradingStopEntriesTime}` : '24h'}
+          </span>
+        </button>
       </div>
 
       {/* ========================================================================= */}
-      {/* BLOCO DEDICADO: PARÂMETROS DA ESTRATÉGIA PIRÂMIDE ATIVA (tudo num só lugar) */}
+      {/* ABA 1: ESTRATÉGIA, GATILHOS & ATIVO                                       */}
       {/* ========================================================================= */}
-      {(config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE' || config.strategyMode === 'SIGNAL_STACK') && (
-        <CollapsibleSection
-          title={config.strategyMode === 'SIGNAL_STACK' ? 'Parâmetros da Acumulação C/V' : 'Parâmetros da Pirâmide Ativa'}
-          icon={Layers}
-          iconClass="text-emerald-400"
-          trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">PIRÂMIDE</span>}
-          summary={`ENTRADA: ${config.pyramidEntryType === 'BOX_50_LIMIT'
-            ? 'LIMIT A 50% DO BOX'
-            : config.pyramidEntryType === 'BOX_OPEN_LIMIT'
-            ? 'LIMIT NA ENTRADA DO BOX'
-            : 'MERCADO NO FECHAMENTO DO BLOCO'} · MÁX 10 NÍVEIS${config.moveMainToBreakevenOnPyramidTp ? ' · MÃE NO BREAKEVEN' : ''}${config.trailingStop ? ' · MÃE NO TRAILING' : ''}`}
-        >
-
-          <div className="flex flex-col gap-3 text-xs">
-            {/* Card 1: ORDEM MÃE (SURFE) */}
-            <div className="bg-slate-950/70 p-3.5 rounded-lg border border-slate-800 space-y-2.5">
-              <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">🏄 Ordem Mãe (Surfe)</span>
+      {activeTab === 'strategy' && (
+        <div className="space-y-4 animate-in fade-in duration-150">
+          {/* Identificação do EA & Ativo MT5 */}
+          <CollapsibleSection
+            title="Identificação do EA & Ativo MT5"
+            icon={Layers}
+            trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">B3 WIN$</span>}
+            summary={`${config.symbol} · box ${config.boxPoints} pts · ${config.contracts} ctros · magic ${config.magicNumber}`}
+            defaultOpen={true}
+          >
+            <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-400 mb-1">Contratos da Ordem Mãe</label>
+                <label className="block text-slate-400 mb-1">Código do Ativo (B3)</label>
                 <input
-                  type="number"
-                  min="1"
-                  max="100"
-                  value={config.contracts}
-                  onChange={(e) => handleConfigChange('contracts', Math.max(1, Number(e.target.value)))}
+                  type="text"
+                  value={config.symbol}
+                  onChange={(e) => handleConfigChange('symbol', e.target.value.toUpperCase())}
                   className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
                 />
                 <span className="text-[10px] text-slate-500 mt-0.5 block">
-                  Aberta no 1º bloco do sinal e mantida até a virada do fluxo
-                  {config.moveMainToBreakevenOnPyramidTp
-                    ? ` (protegida no breakeven +${config.breakevenOffsetPoints ?? 5} pts quando uma pirâmide bate o TP).`
-                    : config.trailingStop
-                    ? ` (protegida pelo gatilho de +${config.trailingActivationPoints ?? 60} pts).`
-                    : ' (sem TP/SL fixos).'}
-                  {config.trailingStop
-                    ? ` Depois do gatilho, o stop ainda acompanha a perna a ${config.trailingDistancePoints ?? 50} pts.`
-                    : ''}
+                  O gráfico opera o vigente ({chartSymbolFor(asset)}) — vire o vencimento aqui quando ele
+                  rolar. A série contínua ({asset.primarySymbol}) é código de teste de histórico, não de operação.
                 </span>
               </div>
-              <label className="flex items-start gap-2 text-slate-300 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={config.holdMainUntilFlip !== false}
-                  onChange={(e) => handleConfigChange('holdMainUntilFlip', e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
-                />
-                <span>Surfar até inversão do fluxo</span>
-              </label>
-            </div>
 
-            {/* Card 2: ORDENS DA PIRÂMIDE (contratos + TP obrigatório + stop opcional) */}
-            <div className="bg-slate-950/70 p-3.5 rounded-lg border border-emerald-500/30 space-y-2.5">
-              <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">🔺 Ordens da Pirâmide</span>
+              <div
+                ref={renkoFieldRef}
+                id="ea-param-renko-box"
+                className={`rounded-lg transition-shadow duration-300 ${
+                  renkoFlash ? 'ring-2 ring-emerald-400/70 bg-emerald-400/5 -mx-2 px-2 py-1' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-400">Tamanho do Renko (box)</label>
+                  <span className="font-mono text-emerald-400 font-semibold">
+                    {config.boxPoints} pts ({renkoScaleLabel(config.boxPoints, asset)})
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="relative">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={RENKO_R_MIN}
+                      max={RENKO_R_MAX}
+                      step={1}
+                      value={displayedR}
+                      onChange={(e) => {
+                        setBoxRDraft(e.target.value);
+                        setBoxPtsDraft(null);
+                      }}
+                      onBlur={() => applyRenkoBox(true)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') applyRenkoBox(true);
+                      }}
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 pr-8 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      title={`Box em R. 1R = ${tick} pts; faixa de ${RENKO_R_MIN}R a ${RENKO_R_MAX}R.`}
+                    />
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 pointer-events-none">
+                      R
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={tick}
+                      max={RENKO_R_MAX * tick}
+                      step={tick}
+                      value={displayedPts}
+                      onChange={(e) => {
+                        setBoxPtsDraft(e.target.value);
+                        setBoxRDraft(null);
+                      }}
+                      onBlur={() => applyRenkoBox(false)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') applyRenkoBox(false);
+                      }}
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 pr-11 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      title={`Box em pontos (o que o motor mede), encaixado em múltiplos de ${tick} pts.`}
+                    />
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 pointer-events-none">
+                      pts
+                    </span>
+                  </div>
+                </div>
+                <span
+                  className={`text-[10px] mt-1 block ${hasPendingBox ? 'text-amber-400' : 'text-slate-500'}`}
+                >
+                  {hasPendingBox && targetPts !== null
+                    ? `Pendente: ${renkoScaleLabel(targetPts, asset)} = ${targetPts} pts — Enter (ou sair do campo) aplica`
+                    : `1R = ${tick} pts no ${asset.label} · faixa de ${RENKO_R_MIN}R a ${RENKO_R_MAX}R. Aplicar redesenha todo o histórico na escala nova.`}
+                </span>
+              </div>
+
               <div>
-                <label className="block text-slate-400 mb-1">Contratos por Pirâmide</label>
+                <label className="block text-slate-400 mb-1 flex items-center gap-1">
+                  <Hash className="w-3 h-3 text-emerald-400" />
+                  Magic Number (Identificador de Ordens do Robô Mãe)
+                </label>
                 <input
                   type="number"
-                  min="1"
-                  max="20"
-                  value={config.pyramidContracts || 1}
-                  onChange={(e) => handleConfigChange('pyramidContracts', Math.max(1, Number(e.target.value)))}
+                  value={config.magicNumber || 102030}
+                  onChange={(e) => handleConfigChange('magicNumber', Number(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                />
+                <span className="text-[10px] text-slate-500 mt-0.5 block">
+                  Placa do Robô 1 no MT5: a ponte carimba cada entrada com este número e as saídas
+                  automáticas (inversão, zeragem de horário) só fecham posições com a mesma placa —
+                  ordens da Boleta manual (placa 999999) nunca são tocadas pelo robô.
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Comentário das Ordens (Tag MT5)</label>
+                <input
+                  type="text"
+                  maxLength={30}
+                  value={config.orderComment || 'Renko10R_Flow'}
+                  onChange={(e) => handleConfigChange('orderComment', e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
                 />
               </div>
-              {config.strategyMode === 'SIGNAL_STACK' && (
-                <div className="col-span-full p-2.5 rounded-md border border-amber-700/50 bg-amber-950/30 text-[11px] text-amber-200/90">
-                  <strong className="text-amber-300">Acumulação C/V:</strong> os campos de TP e stop abaixo ficam
-                  desligados nesta gestão. A saída é uma só — o <strong>sinal oposto</strong> fecha todas as posições
-                  abertas. Para alvo por contrato, use a gestão Pirâmide.
+            </div>
+          </CollapsibleSection>
+
+          {/* Perfis de Configuração Rápida */}
+          <CollapsibleSection
+            title="Perfis de Configuração Rápida (1-clique)"
+            icon={SlidersHorizontal}
+            trailing={
+              <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                {builtInPresets.length + customProfiles.length} perfis
+              </span>
+            }
+            summary={`em uso: ${config.profileName || '—'} · abrir e tocar num perfil aplica na hora`}
+          >
+            <div className="flex flex-col gap-1.5">
+              {(() => {
+                const currentAssetKey = toAssetKey(config.assetId || config.symbol);
+                const homologadosPresets = builtInPresets.filter((p) => (p.targetAsset || 'WIN') === currentAssetKey);
+                const outrosPresets = builtInPresets.filter((p) => (p.targetAsset || 'WIN') !== currentAssetKey);
+                return (
+                  <>
+                    {homologadosPresets.length > 0 && (
+                      <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider px-1 pt-1 pb-0.5 flex items-center gap-1.5">
+                        <span>🎯 Homologados para {currentAssetKey}</span>
+                      </div>
+                    )}
+                    {homologadosPresets.map((p) => (
+                      <PresetRow
+                        key={p.id}
+                        preset={p}
+                        accent="emerald"
+                        isCurrent={config.profileName === p.name}
+                        onApply={() => handleApplyPreset(p)}
+                      />
+                    ))}
+
+                    {outrosPresets.length > 0 && (
+                      <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider px-1 pt-2 pb-0.5 flex items-center gap-1.5">
+                        <span>🌐 Demais Ativos</span>
+                      </div>
+                    )}
+                    {outrosPresets.map((p) => (
+                      <PresetRow
+                        key={p.id}
+                        preset={p}
+                        accent="neutral"
+                        isCurrent={config.profileName === p.name}
+                        onApply={() => handleApplyPreset(p)}
+                      />
+                    ))}
+                  </>
+                );
+              })()}
+
+              {customProfiles.map((cp) => (
+                <PresetRow
+                  key={cp.id}
+                  preset={cp}
+                  accent="neutral"
+                  isCurrent={config.profileName === cp.name}
+                  onApply={() => handleApplyPreset(cp)}
+                  onDelete={() => setProfileToDelete({ id: cp.id, name: cp.name })}
+                />
+              ))}
+            </div>
+          </CollapsibleSection>
+
+          {/* ========================================================================= */}
+          {/* MODELOS & ESTRATÉGIAS DO ROBÔ MÃE EM LINHAS INDIVIDUALIZADAS POR ATIVO   */}
+          {/* ========================================================================= */}
+          <div className="bg-slate-900/90 border border-slate-800 p-4 rounded-xl space-y-3.5 shadow-lg">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-emerald-500/20 text-emerald-400">
+                  <TrendingUp className="w-4 h-4" />
                 </div>
-              )}
-              <div>
-                <label className="block text-slate-400 mb-1">Alvo TP da Pirâmide</label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min="25"
-                    max="150"
-                    step="25"
-                    value={config.strategyMode === 'SIGNAL_STACK' ? 0 : config.pyramidTpPoints || 50}
-                    disabled={config.strategyMode === 'SIGNAL_STACK'}
-                    onChange={(e) => handleConfigChange('pyramidTpPoints', Math.max(25, Number(e.target.value) || 25))}
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden disabled:opacity-40 disabled:cursor-not-allowed"
-                  />
-                  <span className="text-[11px] font-mono text-emerald-400 font-bold shrink-0">pts</span>
-                </div>
-                <span className="text-[10px] text-emerald-400/80 mt-0.5 block">
-                  Obrigatório: zero não é válido — mínimo 25 pts (50 pts = 1 box a favor).
-                </span>
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">Stop da Pirâmide (opcional)</label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min="0"
-                    max="150"
-                    step="25"
-                    value={config.strategyMode === 'SIGNAL_STACK' ? 0 : config.pyramidSlPoints ?? 0}
-                    disabled={config.strategyMode === 'SIGNAL_STACK'}
-                    onChange={(e) => {
-                      const raw = Number(e.target.value) || 0;
-                      // 0 = sem stop fixo; valores entre 1 e 24 não são válidos → sobem para 25
-                      handleConfigChange('pyramidSlPoints', raw <= 0 ? 0 : Math.max(25, raw));
-                    }}
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-rose-500 focus:outline-hidden"
-                  />
-                  <span className="text-[11px] font-mono text-rose-400 font-bold shrink-0">pts</span>
-                </div>
-                <span className={`text-[10px] mt-0.5 block ${(config.pyramidSlPoints ?? 0) === 0 ? 'text-slate-500' : 'text-rose-300/90'}`}>
-                  {(config.pyramidSlPoints ?? 0) === 0
-                    ? '0 = sem stop fixo: saída só pela inversão do fluxo (regra clássica).'
-                    : `Proteção extra: cada pirâmide será liquidada se perder ${config.pyramidSlPoints} pts.`}
-                </span>
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">Tipo de Entrada (Mãe e Pirâmide)</label>
-                <select
-                  value={config.pyramidEntryType || 'MARKET_ON_CLOSE'}
-                  onChange={(e) =>
-                    handleConfigChange(
-                      'pyramidEntryType',
-                      e.target.value as 'MARKET_ON_CLOSE' | 'BOX_50_LIMIT' | 'BOX_OPEN_LIMIT'
-                    )
-                  }
-                  className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono text-[11px] focus:border-emerald-500 focus:outline-hidden font-semibold"
-                >
-                  <option value="MARKET_ON_CLOSE">⚡ Fechamento a Mercado</option>
-                  <option value="BOX_50_LIMIT">🎯 50% do Box (Limit)</option>
-                  <option value="BOX_OPEN_LIMIT">🚪 Entrada do Box (Limit)</option>
-                </select>
-                <span className="block text-[10px] text-slate-500 mt-0.5">
-                  {config.pyramidEntryType === 'BOX_50_LIMIT'
-                    ? 'Limit na metade do box que fechou (renko, range ou pontos): só executa se o preço recuar.'
-                    : config.pyramidEntryType === 'BOX_OPEN_LIMIT'
-                    ? 'Limit na abertura do box que fechou (recuo de 100%): entrada mais barata, risco de não ser executada.'
-                    : 'Executa a mercado no preço de fechamento do bloco.'}
-                </span>
-              </div>
-              {config.pyramidEntryType !== 'MARKET_ON_CLOSE' && (
                 <div>
-                  <label className="block text-slate-400 mb-1">Validade da Limit (boxes)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    value={config.pullbackMaxBoxesWait ?? 2}
-                    onChange={(e) =>
-                      handleConfigChange('pullbackMaxBoxesWait', Math.min(10, Math.max(1, Number(e.target.value) || 1)))
-                    }
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
-                  />
-                  <span className="block text-[10px] text-slate-500 mt-0.5">
-                    Se o preço não recuar até a Limit em {config.pullbackMaxBoxesWait ?? 2} box(es), a ordem é cancelada.
-                  </span>
+                  <h3 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
+                    <span>Modelos & Estratégias do Robô Mãe</span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950/80 text-indigo-300 border border-indigo-800 font-bold">
+                      {modelAssetFilter}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Selecione a estratégia ativa do robô com parâmetros calibrados individualmente por ativo
+                  </p>
                 </div>
-              )}
+              </div>
+
+              {/* Seletor Rápido de Ativo para Navegação */}
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+                {(['WIN', 'WDO', 'BIT'] as const).map((key) => {
+                  const isCur = modelAssetFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleSelectModelAsset(key)}
+                      className={`px-2.5 py-1 text-[10px] font-bold font-mono rounded transition-all cursor-pointer ${
+                        isCur
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-xs'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {key === 'WIN' ? 'WIN (Índice)' : key === 'WDO' ? 'WDO (Dólar)' : 'BIT (Bitcoin)'}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Card 3: REGRAS DE SAÍDA */}
-            <div className="bg-slate-950/70 p-3.5 rounded-lg border border-slate-800 space-y-2.5">
-              <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">🔄 Regras de Saída</span>
-              <label className="flex items-start gap-2 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.closeAllOnFlowFlip !== false}
-                  onChange={(e) => handleConfigChange('closeAllOnFlowFlip', e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
-                />
-                <span>Zerar TUDO na inversão do fluxo (mãe + pirâmides)</span>
-              </label>
+            {/* Cabeçalho da Tabela em Linhas */}
+            <div className="hidden lg:grid grid-cols-12 gap-2 px-3 py-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wider bg-slate-950/50 rounded-lg border border-slate-800/40">
+              <div className="col-span-4 flex items-center gap-1.5">
+                <span>Estratégia / Modelo</span>
+              </div>
+              <div className="col-span-2 text-center">Status / Ação</div>
+              <div className="col-span-6 text-left">Parâmetros na Linha (Bloco · Lote · SL · TP · Δ · Gatilho)</div>
+            </div>
 
-              {/* Proteção da Ordem Mãe: breakeven no TP da pirâmide + gatilho e acompanhamento */}
-              <div className="space-y-2.5 pt-2 border-t border-slate-800">
-                <span className="text-[10px] font-bold text-emerald-400/90 uppercase tracking-wider block">
-                  🛡️ Proteção da Ordem Mãe
-                </span>
+            {/* Linhas de Cada Estratégia */}
+            <div className="flex flex-col gap-2">
+              {(() => {
+                const baseModels = MODEL_STRATEGIES_BY_ASSET[modelAssetFilter] || [];
+                // Converte perfis criados pelo operador (ex: "Mac") para a lista de modelos
+                const customModelItems: ModelStrategyItem[] = customProfiles
+                  .filter((cp) => !cp.targetAsset || cp.targetAsset === modelAssetFilter)
+                  .map((cp) => {
+                    const c = cp.config;
+                    const rLabel = renkoScaleLabel(c.boxPoints, ASSETS[modelAssetFilter === 'BIT' ? 'BTCBR' : modelAssetFilter]);
+                    const slTxt = c.stopLossPoints > 0 ? `${c.stopLossPoints} pts` : 'Virada';
+                    const tpTxt = c.takeProfitPoints > 0 ? `${c.takeProfitPoints} pts` : 'Surfe';
+                    const entryTxt = c.entryTriggerType === 'PULLBACK_ENTRY' ? 'Limit Reteste' : 'A Mercado';
+                    return {
+                      id: `custom-${cp.id}`,
+                      name: cp.name,
+                      targetAsset: modelAssetFilter,
+                      mode: c.strategyMode || 'PYRAMID_FLOW_CONFLUENCE',
+                      scaleR: `${rLabel} (${c.boxPoints}p)`,
+                      contracts: c.contracts || 1,
+                      slLabel: slTxt,
+                      tpLabel: tpTxt,
+                      delta: c.minDeltaThreshold || 300,
+                      entryTypeLabel: entryTxt,
+                      description: `Perfil do Operador salvo no sistema (${cp.name}).`,
+                      configPatch: {
+                        ...c,
+                        profileName: cp.name,
+                      },
+                      isCustom: true,
+                    };
+                  });
 
-                <label className="flex items-start gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.moveMainToBreakevenOnPyramidTp === true}
-                    onChange={(e) => handleConfigChange('moveMainToBreakevenOnPyramidTp', e.target.checked)}
-                    className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
-                  />
-                  <span>Breakeven na mãe ao bater TP de pirâmide</span>
-                </label>
+                const allModels = [...customModelItems, ...baseModels];
 
-                <label className="flex items-start gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.trailingStop === true}
-                    onChange={(e) => handleConfigChange('trailingStop', e.target.checked)}
-                    className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
-                  />
-                  <span>Proteção móvel da mãe (gatilho + acompanhamento)</span>
-                </label>
+                return allModels.map((item) => {
+                  const override = modelCustomOverrides[item.id] || {};
+                  const isCurrentlyActive = activeModelIds[item.targetAsset] === item.id;
 
-                {(config.moveMainToBreakevenOnPyramidTp || config.trailingStop) && (
-                  <div className="ml-5 space-y-2.5">
-                    {config.trailingStop && (
-                      <div>
-                        <label className="block text-slate-400 mb-1">Gatilho de ativação</label>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min="25"
-                            max="500"
-                            step="25"
-                            value={config.trailingActivationPoints ?? 60}
-                            onChange={(e) =>
-                              handleConfigChange('trailingActivationPoints', Math.max(25, Number(e.target.value) || 25))
-                            }
-                            className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                  // Valores dinâmicos (com override da engrenagem se houver)
+                  const effBoxPts = override.boxPoints ?? item.configPatch.boxPoints ?? 50;
+                  const effR = renkoScaleLabel(effBoxPts, ASSETS[item.targetAsset === 'BIT' ? 'BTCBR' : item.targetAsset]);
+                  const effContracts = override.contracts ?? item.configPatch.contracts ?? item.contracts;
+                  const effSlPts = override.stopLossPoints ?? item.configPatch.stopLossPoints ?? 0;
+                  const effTpPts = override.takeProfitPoints ?? item.configPatch.takeProfitPoints ?? 0;
+                  const effDelta = override.minDeltaThreshold ?? item.configPatch.minDeltaThreshold ?? item.delta;
+                  const effEntryType = override.entryTriggerType ?? item.configPatch.entryTriggerType ?? 'MARKET_ON_CLOSE';
+
+                  const slDisplay = effSlPts > 0 ? `${effSlPts} pts` : item.slLabel;
+                  const tpDisplay = effTpPts > 0 ? `${effTpPts} pts` : item.tpLabel;
+                  const entryDisplay = effEntryType === 'PULLBACK_ENTRY' ? 'Limit Reteste' : item.entryTypeLabel;
+                  const scaleDisplay = `${effR} (${effBoxPts}p)`;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`flex flex-col lg:grid lg:grid-cols-12 items-start lg:items-center gap-2 px-3 py-2.5 rounded-xl border transition-all ${
+                        isCurrentlyActive
+                          ? 'bg-slate-900/95 border-emerald-500/60 ring-1 ring-emerald-500/30 shadow-md'
+                          : 'bg-slate-950/70 border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/50'
+                      }`}
+                    >
+                      {/* Coluna 1: Nome da Estratégia, Ativo e Descrição */}
+                      <div className="w-full lg:col-span-4 flex items-center justify-between lg:justify-start gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                              isCurrentlyActive
+                                ? 'bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]'
+                                : 'bg-slate-600'
+                            }`}
                           />
-                          <span className="text-[11px] font-mono text-emerald-400 font-bold shrink-0">pts a favor</span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-100 truncate flex items-center gap-1.5" title={item.name}>
+                              <span>{item.name}</span>
+                              {item.isCustom && (
+                                <span className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50">
+                                  ⭐ PERFIL
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <span className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-indigo-950 text-indigo-300 border border-indigo-800/60">
+                                {item.targetAsset}
+                              </span>
+                              <span className="text-[10px] text-slate-400 truncate max-w-[200px]" title={item.description}>
+                                {item.description}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                        <span className="block text-[10px] text-slate-500 mt-0.5">
-                          Nada de stop antes disso: a mãe surfa os primeiros {config.trailingActivationPoints ?? 60} pts livre.
-                        </span>
                       </div>
-                    )}
 
-                    {config.trailingStop && (
-                      <div>
-                        <label className="block text-slate-400 mb-1">Distância do acompanhamento</label>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min="25"
-                            max="300"
-                            step="25"
-                            value={config.trailingDistancePoints ?? 50}
-                            onChange={(e) =>
-                              handleConfigChange('trailingDistancePoints', Math.max(25, Number(e.target.value) || 25))
-                            }
-                            className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
-                          />
-                          <span className="text-[11px] font-mono text-emerald-400 font-bold shrink-0">pts</span>
+                      {/* Coluna 2: Botão Play/Pause */}
+                      <div className="w-full lg:col-span-2 flex items-center justify-between lg:justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleModelActive(item)}
+                          className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer shadow-xs ${
+                            isCurrentlyActive
+                              ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-700/80 hover:bg-emerald-900/90'
+                              : 'bg-slate-900 text-slate-400 border border-slate-800 hover:bg-slate-800 hover:text-slate-200'
+                          }`}
+                          title={isCurrentlyActive ? `Pausar ${item.name} em ${item.targetAsset}` : `Ativar ${item.name} em ${item.targetAsset}`}
+                        >
+                          {isCurrentlyActive ? (
+                            <>
+                              <Play className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400" />
+                              <span>Executando</span>
+                            </>
+                          ) : (
+                            <>
+                              <Square className="w-2 h-2 fill-slate-400 text-slate-400" />
+                              <span>Ativar</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Coluna 3: Parâmetros Operacionais na Linha + Botão Engrenagem ⚙️ */}
+                      <div className="w-full lg:col-span-6 flex flex-wrap items-center justify-between gap-1.5 text-[9.5px] font-mono">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {/* Bloco Renko */}
+                          <span className="px-1.5 py-0.5 rounded bg-sky-950/50 text-sky-300 border border-sky-800/60 font-bold" title="Tamanho do Bloco Renko">
+                            <span className="text-sky-500 font-sans mr-0.5">R:</span>
+                            <span>{scaleDisplay}</span>
+                          </span>
+
+                          {/* Lote */}
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300 border border-slate-700/60" title="Contratos Base">
+                            <span className="text-slate-500 font-sans mr-0.5">L:</span>
+                            <strong className="text-slate-200">{effContracts}ct</strong>
+                          </span>
+
+                          {/* Stop Loss */}
+                          <span className="px-1.5 py-0.5 rounded bg-rose-950/40 text-rose-300 border border-rose-900/40" title="Stop Loss">
+                            <span className="text-rose-500 font-sans mr-0.5">SL:</span>
+                            <strong className="text-rose-200">{slDisplay}</strong>
+                          </span>
+
+                          {/* Take Profit */}
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-950/40 text-emerald-300 border border-emerald-900/40" title="Take Profit">
+                            <span className="text-emerald-500 font-sans mr-0.5">TP:</span>
+                            <strong className="text-emerald-200">{tpDisplay}</strong>
+                          </span>
+
+                          {/* Delta Mínimo */}
+                          <span className="px-1.5 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-900/40" title="Delta Mínimo de Agressão">
+                            <span className="text-amber-500 font-sans mr-0.5">Δ:</span>
+                            <strong className="text-amber-200">±{effDelta}</strong>
+                          </span>
+
+                          {/* Gatilho */}
+                          <span className="px-1.5 py-0.5 rounded bg-purple-950/40 text-purple-300 border border-purple-900/40 font-sans text-[9px]" title="Tipo de Disparo da Entrada">
+                            {entryDisplay}
+                          </span>
                         </div>
-                        <span className="block text-[10px] text-slate-500 mt-0.5">
-                          Depois do gatilho o stop segue a máxima (compra) ou a mínima (venda) sempre a{' '}
-                          {config.trailingDistancePoints ?? 50} pts do extremo da perna.
-                        </span>
-                      </div>
-                    )}
 
+                        {/* Botão de Engrenagem (⚙️) */}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenModelConfig(item)}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 text-indigo-300 hover:text-white border border-indigo-700/60 hover:border-indigo-500 transition-all text-[10px] font-bold cursor-pointer shadow-xs ml-auto"
+                          title={`Configurar todos os parâmetros de ${item.name}`}
+                        >
+                          <Settings className="w-3 h-3 text-indigo-400" />
+                          <span>⚙️ Config</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          </div>
+
+          {/* Parâmetros Específicos da Pirâmide / Acumulação */}
+          {(config.strategyMode === 'PYRAMID_FLOW_CONFLUENCE' || config.strategyMode === 'SIGNAL_STACK') && (
+            <CollapsibleSection
+              title={config.strategyMode === 'SIGNAL_STACK' ? 'Parâmetros da Acumulação C/V' : 'Parâmetros da Pirâmide Ativa'}
+              icon={Layers}
+              iconClass="text-emerald-400"
+              trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">PIRÂMIDE</span>}
+              summary={`ENTRADA: ${config.pyramidEntryType === 'BOX_50_LIMIT'
+                ? 'LIMIT A 50% DO BOX'
+                : config.pyramidEntryType === 'BOX_OPEN_LIMIT'
+                ? 'LIMIT NA ENTRADA DO BOX'
+                : 'MERCADO NO FECHAMENTO DO BLOCO'} · MÁX 10 NÍVEIS${config.moveMainToBreakevenOnPyramidTp ? ' · MÃE NO BREAKEVEN' : ''}${config.trailingStop ? ' · MÃE NO TRAILING' : ''}`}
+              defaultOpen={true}
+            >
+              <div className="flex flex-col gap-3 text-xs">
+                {/* Card 1: ORDEM MÃE (SURFE) */}
+                <div className="bg-slate-950/70 p-3.5 rounded-lg border border-slate-800 space-y-2.5">
+                  <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">🏄 Ordem Mãe (Surfe)</span>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Contratos da Ordem Mãe</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      value={config.contracts}
+                      onChange={(e) => handleConfigChange('contracts', Math.max(1, Number(e.target.value)))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-0.5 block">
+                      Aberta no 1º bloco do sinal e mantida até a virada do fluxo
+                      {config.moveMainToBreakevenOnPyramidTp
+                        ? ` (protegida no breakeven +${config.breakevenOffsetPoints ?? 5} pts quando uma pirâmide bate o TP).`
+                        : config.trailingStop
+                        ? ` (protegida pelo gatilho de +${config.trailingActivationPoints ?? 60} pts).`
+                        : ' (sem TP/SL fixos).'}
+                      {config.trailingStop
+                        ? ` Depois do gatilho, o stop ainda acompanha a perna a ${config.trailingDistancePoints ?? 50} pts.`
+                        : ''}
+                    </span>
+                  </div>
+                  <label className="flex items-start gap-2 text-slate-300 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={config.holdMainUntilFlip !== false}
+                      onChange={(e) => handleConfigChange('holdMainUntilFlip', e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
+                    />
+                    <span>Surfar até inversão do fluxo</span>
+                  </label>
+                </div>
+
+                {/* Card 2: ORDENS DA PIRÂMIDE */}
+                <div className="bg-slate-950/70 p-3.5 rounded-lg border border-emerald-500/30 space-y-2.5">
+                  <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">🔺 Ordens da Pirâmide</span>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Contratos por Pirâmide</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="20"
+                      value={config.pyramidContracts || 1}
+                      onChange={(e) => handleConfigChange('pyramidContracts', Math.max(1, Number(e.target.value)))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                    />
+                  </div>
+                  {config.strategyMode === 'SIGNAL_STACK' && (
+                    <div className="col-span-full p-2.5 rounded-md border border-amber-700/50 bg-amber-950/30 text-[11px] text-amber-200/90">
+                      <strong className="text-amber-300">Acumulação C/V:</strong> os campos de TP e stop abaixo ficam
+                      desligados nesta gestão. A saída é uma só — o <strong>sinal oposto</strong> fecha todas as posições
+                      abertas. Para alvo por contrato, use a gestão Pirâmide.
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-slate-400 mb-1">Alvo TP da Pirâmide</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min="25"
+                        max="150"
+                        step="25"
+                        value={config.strategyMode === 'SIGNAL_STACK' ? 0 : config.pyramidTpPoints || 50}
+                        disabled={config.strategyMode === 'SIGNAL_STACK'}
+                        onChange={(e) => handleConfigChange('pyramidTpPoints', Math.max(25, Number(e.target.value) || 25))}
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden disabled:opacity-40 disabled:cursor-not-allowed"
+                      />
+                      <span className="text-[11px] font-mono text-emerald-400 font-bold shrink-0">pts</span>
+                    </div>
+                    <span className="text-[10px] text-emerald-400/80 mt-0.5 block">
+                      Obrigatório: zero não é válido — mínimo 25 pts (50 pts = 1 box a favor).
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Stop da Pirâmide (opcional)</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min="0"
+                        max="150"
+                        step="25"
+                        value={config.strategyMode === 'SIGNAL_STACK' ? 0 : config.pyramidSlPoints ?? 0}
+                        disabled={config.strategyMode === 'SIGNAL_STACK'}
+                        onChange={(e) => {
+                          const raw = Number(e.target.value) || 0;
+                          handleConfigChange('pyramidSlPoints', raw <= 0 ? 0 : Math.max(25, raw));
+                        }}
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-rose-500 focus:outline-hidden"
+                      />
+                      <span className="text-[11px] font-mono text-rose-400 font-bold shrink-0">pts</span>
+                    </div>
+                    <span className={`text-[10px] mt-0.5 block ${(config.pyramidSlPoints ?? 0) === 0 ? 'text-slate-500' : 'text-rose-300/90'}`}>
+                      {(config.pyramidSlPoints ?? 0) === 0
+                        ? '0 = sem stop fixo: saída só pela inversão do fluxo (regra clássica).'
+                        : `Proteção extra: cada pirâmide será liquidada se perder ${config.pyramidSlPoints} pts.`}
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Tipo de Entrada (Mãe e Pirâmide)</label>
+                    <select
+                      value={config.pyramidEntryType || 'MARKET_ON_CLOSE'}
+                      onChange={(e) =>
+                        handleConfigChange(
+                          'pyramidEntryType',
+                          e.target.value as 'MARKET_ON_CLOSE' | 'BOX_50_LIMIT' | 'BOX_OPEN_LIMIT'
+                        )
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono text-[11px] focus:border-emerald-500 focus:outline-hidden font-semibold"
+                    >
+                      <option value="MARKET_ON_CLOSE">⚡ Fechamento a Mercado</option>
+                      <option value="BOX_50_LIMIT">🎯 50% do Box (Limit)</option>
+                      <option value="BOX_OPEN_LIMIT">🚪 Entrada do Box (Limit)</option>
+                    </select>
+                    <span className="block text-[10px] text-slate-500 mt-0.5">
+                      {config.pyramidEntryType === 'BOX_50_LIMIT'
+                        ? 'Limit na metade do box que fechou (renko, range ou pontos): só executa se o preço recuar.'
+                        : config.pyramidEntryType === 'BOX_OPEN_LIMIT'
+                        ? 'Limit na abertura do box que fechou (recuo de 100%): entrada mais barata, risco de não ser executada.'
+                        : 'Executa a mercado no preço de fechamento do bloco.'}
+                    </span>
+                  </div>
+                  {config.pyramidEntryType !== 'MARKET_ON_CLOSE' && (
                     <div>
-                      <label className="block text-slate-400 mb-1">Piso de proteção (taxas B3)</label>
-                      {/* O editor migrou para a boleta do gráfico — fonte única dos valores-base das
-                          estratégias. Aqui só leitura, para o painel continuar explicando a gestão. */}
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-emerald-400 font-bold">{config.breakevenOffsetPoints ?? 5} pts</span>
-                        <span className="text-[10px] text-slate-500">edite na Boleta do gráfico</span>
-                      </div>
+                      <label className="block text-slate-400 mb-1">Validade da Limit (boxes)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="10"
+                        value={config.pullbackMaxBoxesWait ?? 2}
+                        onChange={(e) =>
+                          handleConfigChange('pullbackMaxBoxesWait', Math.min(10, Math.max(1, Number(e.target.value) || 1)))
+                        }
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                      />
                       <span className="block text-[10px] text-slate-500 mt-0.5">
-                        Mínimo que o stop garante: entrada + {config.breakevenOffsetPoints ?? 5} pts. Vale para o breakeven
-                        do TP da pirâmide e como piso do gatilho.
+                        Se o preço não recuar até a Limit em {config.pullbackMaxBoxesWait ?? 2} box(es), a ordem é cancelada.
                       </span>
                     </div>
+                  )}
+                </div>
 
-                    {config.trailingStop && (
-                      <div className="p-2 rounded bg-emerald-500/10 border border-emerald-500/20 text-[10px] text-emerald-300 leading-relaxed">
-                        🛡️ A mãe corre +{config.trailingActivationPoints ?? 60} pts → o stop vai para a entrada
-                        +{config.breakevenOffsetPoints ?? 5} pts → depois acompanha o preço sempre a{' '}
-                        {config.trailingDistancePoints ?? 50} pts do extremo. Só anda a favor e as pirâmides seguem
-                        saindo no próprio TP.
+                {/* Card 3: REGRAS DE SAÍDA */}
+                <div className="bg-slate-950/70 p-3.5 rounded-lg border border-slate-800 space-y-2.5">
+                  <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">🔄 Regras de Saída</span>
+                  <label className="flex items-start gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.closeAllOnFlowFlip !== false}
+                      onChange={(e) => handleConfigChange('closeAllOnFlowFlip', e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
+                    />
+                    <span>Zerar TUDO na inversão do fluxo (mãe + pirâmides)</span>
+                  </label>
+
+                  <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                    <span className="text-[10px] font-bold text-emerald-400/90 uppercase tracking-wider block">
+                      🛡️ Proteção da Ordem Mãe
+                    </span>
+
+                    <label className="flex items-start gap-2 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.moveMainToBreakevenOnPyramidTp === true}
+                        onChange={(e) => handleConfigChange('moveMainToBreakevenOnPyramidTp', e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
+                      />
+                      <span>Breakeven na mãe ao bater TP de pirâmide</span>
+                    </label>
+
+                    <label className="flex items-start gap-2 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.trailingStop === true}
+                        onChange={(e) => handleConfigChange('trailingStop', e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer mt-0.5"
+                      />
+                      <span>Proteção móvel da mãe (gatilho + acompanhamento)</span>
+                    </label>
+
+                    {(config.moveMainToBreakevenOnPyramidTp || config.trailingStop) && (
+                      <div className="ml-5 space-y-2.5">
+                        {config.trailingStop && (
+                          <div>
+                            <label className="block text-slate-400 mb-1">Gatilho de ativação</label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min="25"
+                                max="500"
+                                step="25"
+                                value={config.trailingActivationPoints ?? 60}
+                                onChange={(e) =>
+                                  handleConfigChange('trailingActivationPoints', Math.max(25, Number(e.target.value) || 25))
+                                }
+                                className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                              />
+                              <span className="text-[11px] font-mono text-emerald-400 font-bold shrink-0">pts a favor</span>
+                            </div>
+                            <span className="block text-[10px] text-slate-500 mt-0.5">
+                              Nada de stop antes disso: a mãe surfa os primeiros {config.trailingActivationPoints ?? 60} pts livre.
+                            </span>
+                          </div>
+                        )}
+
+                        {config.trailingStop && (
+                          <div>
+                            <label className="block text-slate-400 mb-1">Distância do acompanhamento</label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min="25"
+                                max="300"
+                                step="25"
+                                value={config.trailingDistancePoints ?? 50}
+                                onChange={(e) =>
+                                  handleConfigChange('trailingDistancePoints', Math.max(25, Number(e.target.value) || 25))
+                                }
+                                className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                              />
+                              <span className="text-[11px] font-mono text-emerald-400 font-bold shrink-0">pts</span>
+                            </div>
+                            <span className="block text-[10px] text-slate-500 mt-0.5">
+                              Depois do gatilho o stop segue a máxima (compra) ou a mínima (venda) sempre a{' '}
+                              {config.trailingDistancePoints ?? 50} pts do extremo da perna.
+                            </span>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-slate-400 mb-1">Piso de proteção (taxas B3)</label>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-emerald-400 font-bold">{config.breakevenOffsetPoints ?? 5} pts</span>
+                            <span className="text-[10px] text-slate-500">edite na Boleta do gráfico</span>
+                          </div>
+                          <span className="block text-[10px] text-slate-500 mt-0.5">
+                            Mínimo que o stop garante: entrada + {config.breakevenOffsetPoints ?? 5} pts.
+                          </span>
+                        </div>
                       </div>
                     )}
                   </div>
-                )}
+                </div>
               </div>
-              <div className={`p-2 rounded border text-[10px] leading-relaxed ${
-                config.strategyMode === 'SIGNAL_STACK'
-                  ? 'bg-amber-500/10 border-amber-500/20 text-amber-300'
-                  : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
-              }`}>
-                {config.strategyMode === 'SIGNAL_STACK' ? (
-                  <>🅲🆅 Saída única: o <b>sinal oposto</b> fecha todas as posições abertas. Sem TP, sem stop, sem breakeven.</>
-                ) : (
-                  <>
-                    🛡️ Saídas da Pirâmide: TP próprio (+{config.pyramidTpPoints || 50} pts)
-                    {(config.pyramidSlPoints ?? 0) > 0 ? ` · Stop opcional (−${config.pyramidSlPoints} pts)` : ' · sem stop fixo'} · inversão zera o resto
-                    {config.moveMainToBreakevenOnPyramidTp
-                      ? ` · Mãe protegida no breakeven (+${config.breakevenOffsetPoints ?? 5} pts) a cada TP batido.`
-                      : '.'}
-                  </>
-                )}
-              </div>
-              <p className="text-[10px] text-slate-500 leading-relaxed">
-                Parcial e o bloco de Trailing Stop da estratégia <b>Reteste</b> não participam da Pirâmide. Na Pirâmide a
-                mãe é protegida pelo gatilho + acompanhamento acima, liberados pelo lucro do TP da pirâmide.
-              </p>
-            </div>
-          </div>
-        </CollapsibleSection>
-      )}
+            </CollapsibleSection>
+          )}
 
-      {/* LISTA DE GRUPOS (acordeão): cada bloco é uma linha com o resumo dos dados; o clique
-          abre os campos logo abaixo, um grupo após o outro. Era uma grade de 3 colunas sempre
-          abertas — muita informação na tela de uma vez. */}
-      <div className="flex flex-col gap-2.5">
-        {/* BLOCO 1: ATIVO, IDENTIFICAÇÃO DO EA & MAGIC NUMBER */}
-        <CollapsibleSection
-          title="1. Identificação do EA & Ativo MT5"
-          icon={Layers}
-          trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">B3 WIN$</span>}
-          summary={`${config.symbol} · box ${config.boxPoints} pts · ${config.contracts} ctros · magic ${config.magicNumber}`}
-        >
-
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block text-slate-400 mb-1">Código do Ativo (B3)</label>
-              <input
-                type="text"
-                value={config.symbol}
-                onChange={(e) => handleConfigChange('symbol', e.target.value.toUpperCase())}
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
-              />
-              <span className="text-[10px] text-slate-500 mt-0.5 block">
-                O gráfico opera o vigente ({chartSymbolFor(asset)}) — vire o vencimento aqui quando ele
-                rolar. A série contínua ({asset.primarySymbol}) é código de teste de histórico, não de operação.
-              </span>
-            </div>
-
-            <div
-              ref={renkoFieldRef}
-              id="ea-param-renko-box"
-              // O brilho é só o aviso visual de "é aqui" — sai sozinho depois do piscar
-              className={`rounded-lg transition-shadow duration-300 ${
-                renkoFlash ? 'ring-2 ring-emerald-400/70 bg-emerald-400/5 -mx-2 px-2 py-1' : ''
-              }`}
+          {/* Parâmetros Específicos do Reteste / Pullback */}
+          {config.strategyMode === 'PULLBACK_RETEST' && (
+            <CollapsibleSection
+              title="Parâmetros da Entrada Reteste / Pullback"
+              icon={Target}
+              iconClass="text-neutral-400"
+              trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">RETESTE</span>}
+              summary={`${config.entryTriggerType === 'PULLBACK_ENTRY' ? 'Ordem Limitada' : 'A Mercado'} · ${config.contracts} ctros`}
+              defaultOpen={true}
             >
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-slate-400">Tamanho do Renko (box)</label>
-                <span className="font-mono text-emerald-400 font-semibold">
-                  {config.boxPoints} pts ({renkoScaleLabel(config.boxPoints, asset)})
-                </span>
-              </div>
-              {/* CAIXA EDITÁVEL: R (a língua do operador) e pts (a unidade do motor) lado a lado.
-                  O slider antigo andava de 25 em 25 pts e era matematicamente incapaz de chegar em
-                  8R (40), 9R (45) ou 29R (145) — por isso saiu. */}
-              <div className="grid grid-cols-2 gap-2">
-                <div className="relative">
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={RENKO_R_MIN}
-                    max={RENKO_R_MAX}
-                    step={1}
-                    value={displayedR}
-                    onChange={(e) => {
-                      setBoxRDraft(e.target.value);
-                      setBoxPtsDraft(null);
-                    }}
-                    onBlur={() => applyRenkoBox(true)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') applyRenkoBox(true);
-                    }}
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 pr-8 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                    title={`Box em R. 1R = ${tick} pts; faixa de ${RENKO_R_MIN}R a ${RENKO_R_MAX}R.`}
-                  />
-                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 pointer-events-none">
-                    R
-                  </span>
-                </div>
-                <div className="relative">
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={tick}
-                    max={RENKO_R_MAX * tick}
-                    step={tick}
-                    value={displayedPts}
-                    onChange={(e) => {
-                      setBoxPtsDraft(e.target.value);
-                      setBoxRDraft(null);
-                    }}
-                    onBlur={() => applyRenkoBox(false)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') applyRenkoBox(false);
-                    }}
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 pr-11 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                    title={`Box em pontos (o que o motor mede), encaixado em múltiplos de ${tick} pts.`}
-                  />
-                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 pointer-events-none">
-                    pts
-                  </span>
-                </div>
-              </div>
-              <span
-                className={`text-[10px] mt-1 block ${hasPendingBox ? 'text-amber-400' : 'text-slate-500'}`}
-              >
-                {hasPendingBox && targetPts !== null
-                  ? `Pendente: ${renkoScaleLabel(targetPts, asset)} = ${targetPts} pts — Enter (ou sair do campo) aplica`
-                  : `1R = ${tick} pts no ${asset.label} · faixa de ${RENKO_R_MIN}R a ${RENKO_R_MAX}R. Aplicar redesenha todo o histórico na escala nova.`}
-              </span>
-            </div>
-
-            <div>
-              <label className="block text-slate-400 mb-1 flex items-center gap-1">
-                <Hash className="w-3 h-3 text-emerald-400" />
-                Magic Number
-              </label>
-              <input
-                type="number"
-                value={config.magicNumber || 102030}
-                onChange={(e) => handleConfigChange('magicNumber', Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
-              />
-              <span className="text-[10px] text-slate-500 mt-0.5 block">
-                Os LOTES vivem apenas dentro do bloco da estratégia ativa — nada duplicado aqui.
-              </span>
-              <span className="text-[10px] text-slate-500 mt-0.5 block">
-                Placa do Robô 1 no MT5: a ponte carimba cada entrada com este número e as saídas
-                automáticas (inversão, zeragem de horário) só fecham posições com a mesma placa —
-                ordens da Boleta manual (placa 999999) nunca são tocadas pelo robô. Mude aqui e
-                baixe o script .py de novo.
-              </span>
-            </div>
-
-            <div>
-              <label className="block text-slate-400 mb-1">Comentário das Ordens (Tag MT5)</label>
-              <input
-                type="text"
-                maxLength={30}
-                value={config.orderComment || 'Renko10R_Flow'}
-                onChange={(e) => handleConfigChange('orderComment', e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
-              />
-            </div>
-          </div>
-        </CollapsibleSection>
-
-        {/* BLOCO 1.5: ROBÔ 2 (SOMBRA) — segundo robô em papel, ao lado do box Renko, para quem
-            procura a configuração no lugar de sempre. Só leitura + escolha: nada daqui dispara ordem. */}
-        <CollapsibleSection
-          title={SHADOW_LABEL}
-          icon={Cpu}
-          trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">PAPEL · SEM ORDEM REAL</span>}
-          summary={
-            config.shadowRobot?.enabled
-              ? `ligado · escala ${config.shadowRobot?.scaleR}R`
-              : 'desligado'
-          }
-        >
-          <ShadowRobotPanel onPatchConfig={(patch) => handleConfigChange('shadowRobot', patch.shadowRobot)} variant="page" />
-        </CollapsibleSection>
-
-        {/* BLOCO 2: GATILHO DE DISPARO & MODO DE ENTRADA (PULLBACK OU MERCADO) */}
-        <CollapsibleSection
-          title="2. Gatilho de Disparo & Tipo de Entrada"
-          icon={Zap}
-          trailing={<span className="text-[10px] font-mono text-emerald-400 shrink-0">FLUXO ATEMPORAL</span>}
-          summary={`Δ ${config.minDeltaThreshold}${config.adaptiveThresholdEnabled ? ' · auto-calibrado' : ' · fixo'}${config.consolidationFilterEnabled ? ' · anti-acumulação' : ''}${config.flowDivergenceMin ? ` · diverg. ≥ ${Math.round(config.flowDivergenceMin * 100)}%` : ''} · ${config.confirmationMode === 'BOX_CLOSE' ? 'fechamento do box' : 'rompimento no tick'}`}
-        >
-
-          <div className="space-y-3 text-xs">
-            {config.strategyMode === 'PULLBACK_RETEST' ? (
-              <div className="space-y-3">
+              <div className="space-y-3 text-xs">
                 <div>
                   <label className="block text-slate-400 mb-1">Contratos da Entrada (Ordem Mãe)</label>
                   <input
@@ -1416,7 +1960,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden font-semibold"
                   />
                   <span className="block text-[10px] text-slate-500 mt-0.5">
-                    Lote inicial da estratégia Reteste. A Pirâmide tem seus próprios lotes no bloco verde acima.
+                    Lote inicial da estratégia Reteste.
                   </span>
                 </div>
 
@@ -1439,796 +1983,1100 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   </span>
                 </div>
 
-            {config.entryTriggerType === 'PULLBACK_ENTRY' && (
-              <div className="p-3 bg-emerald-500/5 rounded-lg border border-emerald-500/20 space-y-2.5">
-                <div>
-                  <label className="block text-slate-300 text-[11px] mb-1 font-semibold">
-                    Nível do Reteste / Recuo da Ordem
-                  </label>
-                  <select
-                    value={config.pullbackTarget}
-                    onChange={(e) =>
-                      handleConfigChange(
-                        'pullbackTarget',
-                        e.target.value as 'BOX_OPEN' | 'BOX_50_PCT' | 'CUSTOM_POINTS'
-                      )
-                    }
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100 font-mono text-[11px]"
-                  >
-                    <option value="BOX_OPEN">Abertura do Box (100% de recuo · 50 pts)</option>
-                    <option value="BOX_50_PCT">50% do Box (Metade do tijolo · 25 pts)</option>
-                    <option value="CUSTOM_POINTS">Personalizado em Pontos</option>
-                  </select>
-                </div>
-
-                {config.pullbackTarget === 'CUSTOM_POINTS' && (
-                  <div>
-                    <div className="flex justify-between text-[11px] text-slate-400 mb-0.5">
-                      <span>Recuo em Pontos:</span>
-                      <span className="font-mono text-emerald-300">{config.pullbackCustomPoints} pts</span>
+                {config.entryTriggerType === 'PULLBACK_ENTRY' && (
+                  <div className="p-3 bg-emerald-500/5 rounded-lg border border-emerald-500/20 space-y-2.5">
+                    <div>
+                      <label className="block text-slate-300 text-[11px] mb-1 font-semibold">
+                        Nível do Reteste / Recuo da Ordem
+                      </label>
+                      <select
+                        value={config.pullbackTarget}
+                        onChange={(e) =>
+                          handleConfigChange(
+                            'pullbackTarget',
+                            e.target.value as 'BOX_OPEN' | 'BOX_50_PCT' | 'CUSTOM_POINTS'
+                          )
+                        }
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100 font-mono text-[11px]"
+                      >
+                        <option value="BOX_OPEN">Abertura do Box (100% de recuo)</option>
+                        <option value="BOX_50_PCT">50% do Box (Metade do tijolo)</option>
+                        <option value="CUSTOM_POINTS">Personalizado em Pontos</option>
+                      </select>
                     </div>
-                    <input
-                      type="range"
-                      min={isWdo ? "0.5" : "5"}
-                      max={isWdo ? "10" : "50"}
-                      step={isWdo ? "0.5" : "5"}
-                      value={config.pullbackCustomPoints}
-                      onChange={(e) => handleConfigChange('pullbackCustomPoints', Number(e.target.value))}
-                      className="w-full accent-emerald-500"
-                    />
+
+                    {config.pullbackTarget === 'CUSTOM_POINTS' && (
+                      <div>
+                        <div className="flex justify-between text-[11px] text-slate-400 mb-0.5">
+                          <span>Recuo em Pontos:</span>
+                          <span className="font-mono text-emerald-300">{config.pullbackCustomPoints} pts</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={isWdo ? "0.5" : "5"}
+                          max={isWdo ? "10" : "50"}
+                          step={isWdo ? "0.5" : "5"}
+                          value={config.pullbackCustomPoints}
+                          onChange={(e) => handleConfigChange('pullbackCustomPoints', Number(e.target.value))}
+                          className="w-full accent-emerald-500"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
+                      <span>Cancelar se afastar sem voltar:</span>
+                      <span className="font-mono text-slate-200">{config.pullbackMaxBoxesWait} boxes</span>
+                    </div>
                   </div>
                 )}
+              </div>
+            </CollapsibleSection>
+          )}
 
-                <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
-                  <span>Cancelar se afastar sem voltar:</span>
-                  <span className="font-mono text-slate-200">{config.pullbackMaxBoxesWait} boxes</span>
-                </div>
-              </div>
-            )}
-              </div>
-            ) : (
-              <div className="p-3 bg-emerald-500/5 rounded-lg border border-emerald-500/20 text-[11px] text-slate-300 space-y-1">
-                <p className="font-semibold text-emerald-300">🧱 Pirâmide & Confluência: entrada definida no bloco verde</p>
-                <p className="text-slate-400">
-                  Por padrão entra a mercado no fechamento do bloco, mas o Tipo de Entrada do bloco verde
-                  “Parâmetros da Pirâmide Ativa” também permite Limit a 50% do box ou Limit na entrada do box — vale para
-                  renko, range e pontos.
-                </p>
-              </div>
-            )}
+          {/* Robô 2 (Sombra) */}
+          <CollapsibleSection
+            title={SHADOW_LABEL}
+            icon={Cpu}
+            trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">PAPEL · SEM ORDEM REAL</span>}
+            summary={
+              config.shadowRobot?.enabled
+                ? `ligado · escala ${config.shadowRobot?.scaleR}R`
+                : 'desligado'
+            }
+          >
+            <ShadowRobotPanel onPatchConfig={(patch) => handleConfigChange('shadowRobot', patch.shadowRobot)} variant="page" />
+          </CollapsibleSection>
+        </div>
+      )}
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-slate-400">Delta Mínimo de Agressão</label>
-                <span className="font-mono text-emerald-400 font-semibold">
-                  ±{config.minDeltaThreshold} ctros
-                </span>
-              </div>
-              <input
-                type="range"
-                min="50"
-                max="600"
-                step="25"
-                value={config.minDeltaThreshold}
-                onChange={(e) => handleConfigChange('minDeltaThreshold', Number(e.target.value))}
-                className="w-full accent-emerald-500"
-              />
-            </div>
-
-            <div className="flex items-center justify-between pt-1">
-              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.requireCvdNewExtreme}
-                  onChange={(e) => handleConfigChange('requireCvdNewExtreme', e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
-                />
-                <span>Exigir CVD em Nova Máxima/Mínima</span>
-              </label>
-            </div>
-
-            {/* Regime do Mercado — limiar adaptativo (vale para as DUAS estratégias: é gate de fluxo) */}
-            <div className="pt-2 mt-1 border-t border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.adaptiveThresholdEnabled}
-                    onChange={(e) => handleConfigChange('adaptiveThresholdEnabled', e.target.checked)}
-                    className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
-                  />
-                  <span className="font-semibold">Limiar Auto-Calibrado do Pregão</span>
-                </label>
-                <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Assimetria Intradia</span>
-              </div>
-              {config.adaptiveThresholdEnabled && (
-                <div className="space-y-2">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-400">Percentil do dia</label>
-                      <span className="font-mono text-emerald-400 font-semibold">P{Math.round((config.adaptiveThresholdPercentile ?? 0.6) * 100)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.5"
-                      max="0.9"
-                      step="0.05"
-                      value={config.adaptiveThresholdPercentile ?? 0.6}
-                      onChange={(e) => handleConfigChange('adaptiveThresholdPercentile', Number(e.target.value))}
-                      className="w-full accent-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-400">Piso × média do dia</label>
-                      <span className="font-mono text-emerald-400 font-semibold">{(config.adaptiveFloorMultiple ?? 1.3).toFixed(1)}×</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="1"
-                      max="2.5"
-                      step="0.1"
-                      value={config.adaptiveFloorMultiple ?? 1.3}
-                      onChange={(e) => handleConfigChange('adaptiveFloorMultiple', Number(e.target.value))}
-                      className="w-full accent-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-400">Janela do Medidor</label>
-                      <span className="font-mono text-emerald-400 font-semibold">{config.regimeLookbackBoxes} boxes</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="10"
-                      max="50"
-                      step="5"
-                      value={config.regimeLookbackBoxes}
-                      onChange={(e) => handleConfigChange('regimeLookbackBoxes', Number(e.target.value))}
-                      className="w-full accent-emerald-500"
-                    />
-                  </div>
-                </div>
-              )}
+      {/* ========================================================================= */}
+      {/* ABA 2: FILTROS DE FLUXO & MICROESTRUTURA                                  */}
+      {/* ========================================================================= */}
+      {activeTab === 'filters' && (
+        <div className="space-y-4 animate-in fade-in duration-150">
+          {/* Limiar de Agressão & Assimetria de Fluxo */}
+          <CollapsibleSection
+            title="Limiar de Agressão & Assimetria de Fluxo (Delta)"
+            icon={Zap}
+            trailing={<span className="text-[10px] font-mono text-emerald-400 shrink-0">MICROESTRUTURA</span>}
+            summary={`Δ ±${config.minDeltaThreshold} ctros${config.adaptiveThresholdEnabled ? ' · auto-calibrado' : ' · fixo'}${config.flowDivergenceMin ? ` · diverg. ≥ ${Math.round(config.flowDivergenceMin * 100)}%` : ''}`}
+            defaultOpen={true}
+          >
+            <div className="space-y-3 text-xs">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-slate-400">Divergência de Fluxo mínima (escala-free)</label>
+                  <label className="text-slate-400">Delta Mínimo de Agressão</label>
                   <span className="font-mono text-emerald-400 font-semibold">
-                    {config.flowDivergenceMin ? `${Math.round(config.flowDivergenceMin * 100)}%` : 'desligada'}
+                    ±{config.minDeltaThreshold} ctros
                   </span>
                 </div>
                 <input
                   type="range"
-                  min="0"
-                  max="0.6"
-                  step="0.05"
-                  value={config.flowDivergenceMin ?? 0}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    handleConfigChange('flowDivergenceMin', v <= 0 ? undefined : v);
-                  }}
+                  min="50"
+                  max="600"
+                  step="25"
+                  value={config.minDeltaThreshold}
+                  onChange={(e) => handleConfigChange('minDeltaThreshold', Number(e.target.value))}
                   className="w-full accent-emerald-500"
                 />
               </div>
-              <p className="text-[10px] text-slate-500 leading-snug">
-                Ligado, o Delta Mínimo deixa de ser um número físico travado e vira uma régua que o próprio pregão
-                desenha: corte = MAIOR entre o percentil escolhido das agressões do dia (P60 = os 40% boxes verdes
-                mais agressivos deste pregão sinalizam) e o piso (multiplicador da média do próprio dia) — o piso
-                impede o funil de afrouxar junto com um pregão morto: dia lateral sem agressão simplesmente não
-                sinaliza. Zera na virada do dia; o Δ físico vale só no aquecimento (&lt;10 boxes). A Divergência de
-                Fluxo é um corte à parte, sem unidade: só vale box cuja agressão líquida é fração mínima do volume
-                do tijolo — imune a mudanças de escala e de volatilidade (eleição). Medições rodam sempre; histórico
-                na aba Avaliação Técnica.
-              </p>
-            </div>
 
-            {/* Tendência do FLUXO (a cor do painel): em CVD subindo só passa sinal de compra, em CVD
-                caindo só os de venda. O sinal contrário é calado com motivo no diário. */}
-            <div className="pt-2 mt-1 border-t border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between pt-1">
                 <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={config.flowTrendFilterEnabled === true}
-                    onChange={(e) => handleConfigChange('flowTrendFilterEnabled', e.target.checked)}
+                    checked={config.requireCvdNewExtreme}
+                    onChange={(e) => handleConfigChange('requireCvdNewExtreme', e.target.checked)}
                     className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
                   />
-                  <span className="font-semibold">Filtro de Tendência do Fluxo</span>
+                  <span>Exigir CVD em Nova Máxima/Mínima</span>
                 </label>
-                <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Só um lado</span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-snug">
-                Verde (CVD subindo) só compra; vermelho (CVD caindo) só venda. O sinal contra o fluxo é
-                descartado com o motivo no diário.
-              </p>
-              {config.flowTrendFilterEnabled === true && (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-400">Janela da inclinação</label>
-                    <span className="font-mono text-emerald-400 font-semibold">
-                      {config.flowTrendLookback ?? 20} boxes
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="3"
-                    max="40"
-                    step="1"
-                    value={config.flowTrendLookback ?? 20}
-                    onChange={(e) => handleConfigChange('flowTrendLookback', Number(e.target.value))}
-                    className="w-full accent-emerald-500"
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Filtros de regime (F2) sobre ENTRADAS: acumulação/range curto + exaustão. Vale para as DUAS estratégias. */}
-            <div className="pt-2 mt-1 border-t border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.consolidationFilterEnabled}
-                    onChange={(e) => handleConfigChange('consolidationFilterEnabled', e.target.checked)}
-                    className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
-                  />
-                  <span className="font-semibold">Filtro de Acumulação (range curto)</span>
-                </label>
-                <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Anti-serra</span>
-              </div>
-              {config.consolidationFilterEnabled && (
-                <div className="space-y-2">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-400">Janela da Direcionalidade</label>
-                      <span className="font-mono text-emerald-400 font-semibold">{config.consolidationLookbackBoxes} boxes</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="4"
-                      max="30"
-                      step="1"
-                      value={config.consolidationLookbackBoxes}
-                      onChange={(e) => handleConfigChange('consolidationLookbackBoxes', Number(e.target.value))}
-                      className="w-full accent-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-400">Corte de Eficiência (ER)</label>
-                      <span className="font-mono text-emerald-400 font-semibold">{config.consolidationErMax.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.05"
-                      max="0.60"
-                      step="0.05"
-                      value={config.consolidationErMax}
-                      onChange={(e) => handleConfigChange('consolidationErMax', Number(e.target.value))}
-                      className="w-full accent-emerald-500"
-                    />
-                  </div>
-                </div>
-              )}
-              <label className="flex items-center gap-2 text-slate-300 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={config.exhaustionFilterEnabled}
-                  onChange={(e) => handleConfigChange('exhaustionFilterEnabled', e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
-                />
-                <span className="font-semibold">Filtro de Exaustão</span>
-              </label>
-              {config.exhaustionFilterEnabled && (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-400">Força mínima vs box anterior</label>
-                    <span className="font-mono text-emerald-400 font-semibold">{Math.round(config.exhaustionDeltaRatio * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.3"
-                    max="0.9"
-                    step="0.05"
-                    value={config.exhaustionDeltaRatio}
-                    onChange={(e) => handleConfigChange('exhaustionDeltaRatio', Number(e.target.value))}
-                    className="w-full accent-emerald-500"
-                  />
-                </div>
-              )}
-              <p className="text-[10px] text-slate-500 leading-snug">
-                Na acumulação os blocos alternam verde/vermelho com volume e o Robô entra dos dois lados,
-                comendo stop atrás de stop. Ligado, o sinal só vale se o mercado estiver <b className="text-slate-400">direcional</b>:
-                a Efficiency Ratio (deslocamento líquido ÷ caminho percorrido) dos últimos{' '}
-                {config.consolidationLookbackBoxes} boxes abaixo de {config.consolidationErMax.toFixed(2)} = range curto, e o
-                bloco não sinaliza (nem abre, nem vira). A Exaustão corta entradas quando a agressão do box caiu a{' '}
-                {Math.round(config.exhaustionDeltaRatio * 100)}% da do anterior do mesmo lado. Desligado = comportamento antigo.
-              </p>
-            </div>
-          </div>
-        </CollapsibleSection>
-
-        {/* BLOCO 3: STOP LOSS, TAKE PROFIT E LIMITES FINANCEIROS */}
-        <CollapsibleSection
-          title="3. Stop Loss, Take Profit & Metas"
-          icon={Shield}
-          trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">RISK / REWARD</span>}
-          summary={`SL ${config.stopLossPoints}p · TP ${config.takeProfitPoints}p · trava R$ ${config.maxDailyLoss} · meta R$ ${config.maxDailyProfit}`}
-        >
-
-          <div className="space-y-3 text-xs">
-            {config.strategyMode === 'PULLBACK_RETEST' ? (
-              <div className="space-y-3">
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-slate-400">Stop Loss Base</label>
-                <span className="font-mono text-rose-400 font-semibold">
-                  {config.stopLossPoints} pts (R$ {slFinancial})
-                </span>
-              </div>
-              <input
-                type="range"
-                min="50"
-                max="300"
-                step="25"
-                value={config.stopLossPoints}
-                onChange={(e) => handleConfigChange('stopLossPoints', Number(e.target.value))}
-                className="w-full accent-rose-500"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-slate-400">Take Profit (Alvo Final)</label>
-                <span className="font-mono text-emerald-400 font-semibold">
-                  {config.takeProfitPoints} pts (R$ {tpFinancial})
-                </span>
-              </div>
-              {/* O slider foi eliminado: o Alvo variável é definido na boleta do gráfico — a base
-                  que Robô, script Python e ordens manuais buscam. Aqui só leitura. */}
-              <span className="block text-[10px] text-slate-500">
-                edite na Boleta do gráfico (linha “Alvo”)
-              </span>
-            </div>
-              </div>
-            ) : (
-              <div className="p-3 bg-slate-950/70 rounded-lg border border-slate-800 text-[11px] text-slate-400 space-y-1">
-                <p>
-                  🧱 Na{' '}
-                  <strong className="text-emerald-300">
-                    {config.strategyMode === 'SIGNAL_STACK' ? 'Acumulação C/V' : 'Pirâmide & Confluência'}
-                  </strong>{' '}
-                  não existem Stop Loss e Take Profit globais:
-                </p>
-                <p>
-                  {config.strategyMode === 'SIGNAL_STACK' ? (
-                    <>· A saída é o SINAL OPOSTO: C fecha tudo que é V e vice-versa. Sem alvo e sem stop por contrato.</>
-                  ) : (
-                    <>· TP de cada pirâmide e stop opcional → bloco verde “Parâmetros da Pirâmide Ativa”.</>
-                  )}
-                  <br />
-                  · Ordem mãe e proteções → inversão do fluxo (zeragem automática)
-                  {config.strategyMode === 'SIGNAL_STACK' ? '.' : ' + breakeven opcional da mãe.'}
-                </p>
-                <p className="text-slate-500">As metas e travas abaixo continuam valendo para as duas estratégias.</p>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <div>
-                <label className="block text-slate-400 mb-1">Perda Diária Máx.</label>
-                <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded px-2 py-1">
-                  <span className="text-slate-500">R$</span>
-                  <input
-                    type="number"
-                    value={config.maxDailyLoss}
-                    onChange={(e) => handleConfigChange('maxDailyLoss', Number(e.target.value))}
-                    className="w-full bg-transparent text-slate-100 font-mono text-xs focus:outline-hidden"
-                  />
-                </div>
               </div>
 
-              <div>
-                <label className="block text-slate-400 mb-1">Meta Diária</label>
-                <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded px-2 py-1">
-                  <span className="text-slate-500">R$</span>
-                  <input
-                    type="number"
-                    value={config.maxDailyProfit}
-                    onChange={(e) => handleConfigChange('maxDailyProfit', Number(e.target.value))}
-                    className="w-full bg-transparent text-slate-100 font-mono text-xs focus:outline-hidden"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-slate-400 mb-1">Trava de Trades no Dia</label>
-              <input
-                type="number"
-                min="1"
-                max="50"
-                value={config.maxDailyTrades || 10}
-                onChange={(e) => handleConfigChange('maxDailyTrades', Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
-              />
-              <span className="text-[10px] text-slate-500 mt-0.5 block">
-                O EA bloqueia novas ordens após atingir esse limite na sessão.
-              </span>
-            </div>
-          </div>
-        </CollapsibleSection>
-      </div>
-
-      {/* BLOCO 4: GESTÃO AVANÇADA (REALIZAÇÃO PARCIAL, BREAKEVEN & TRAILING STOP) — EXCLUSIVO DA ESTRATÉGIA RETESTE */}
-      {config.strategyMode === 'PULLBACK_RETEST' && (
-      <CollapsibleSection
-        title="4. Ordem Parcial, Breakeven Automático & Trailing Stop Móvel"
-        icon={Target}
-        iconClass="text-neutral-400"
-        trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">EXECUÇÃO</span>}
-        summary={`parcial ${config.enablePartialExit ? `${config.partialContracts} ctros @ ${config.partialPoints}p` : 'off'} · breakeven ${config.moveStopToBreakevenOnPartial ? `+${config.breakevenOffsetPoints ?? 5}p` : 'off'} · trailing ${config.trailingStop ? `+${config.trailingActivationPoints}p / ${config.trailingDistancePoints}p` : 'off'}`}
-      >
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
-          {/* Realização Parcial & Breakeven */}
-          <div className="space-y-3.5 bg-slate-950/70 p-4 rounded-lg border border-slate-800">
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.enablePartialExit}
-                  onChange={(e) => handleConfigChange('enablePartialExit', e.target.checked)}
-                  className="w-4 h-4 rounded accent-neutral-500 cursor-pointer"
-                />
-                <span>Habilitar Realização Parcial</span>
-              </label>
-              <span
-                className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-                  config.enablePartialExit ? 'text-neutral-300 bg-neutral-500/20' : 'text-slate-500 bg-slate-900'
-                }`}
-              >
-                {config.enablePartialExit ? 'ATIVADA' : 'DESATIVADA'}
-              </span>
-            </div>
-
-            {config.enablePartialExit && (
-              <div className="space-y-3 pt-1">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-slate-400">Alvo da Parcial:</span>
-                    <span className="font-mono text-neutral-400 font-semibold">
-                      +{config.partialPoints} pts (R${' '}
-                      {pointsToBRL(config.partialPoints, config.partialContracts, asset).toFixed(2)})
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="25"
-                    max="150"
-                    step="25"
-                    value={config.partialPoints}
-                    onChange={(e) => handleConfigChange('partialPoints', Number(e.target.value))}
-                    className="w-full accent-neutral-500"
-                  />
-                  <span className="text-[10px] text-slate-500">
-                    Recomendado: {config.boxPoints} pontos = 1 Box {renkoScaleLabel(config.boxPoints, asset)} a favor.
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-slate-400 mb-1">Lote Parcial (Contratos)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max={Math.max(1, config.contracts - 1)}
-                    value={config.partialContracts}
-                    onChange={(e) =>
-                      handleConfigChange('partialContracts', Math.max(1, Number(e.target.value)))
-                    }
-                    className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-neutral-500 focus:outline-hidden"
-                  />
-                </div>
-
-                <div className="pt-1">
+              {/* Limiar auto-calibrado do pregão */}
+              <div className="pt-2 mt-1 border-t border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
                   <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={config.moveStopToBreakevenOnPartial}
-                      onChange={(e) => handleConfigChange('moveStopToBreakevenOnPartial', e.target.checked)}
-                      className="w-3.5 h-3.5 rounded accent-neutral-500 cursor-pointer"
+                      checked={config.adaptiveThresholdEnabled}
+                      onChange={(e) => handleConfigChange('adaptiveThresholdEnabled', e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
                     />
-                    <span>
-                      Mover Stop Loss para Breakeven (+{config.breakevenOffsetPoints} pts) ao bater parcial
-                    </span>
+                    <span className="font-semibold">Limiar Auto-Calibrado do Pregão</span>
                   </label>
-                  <p className="text-[10px] text-slate-500 mt-0.5 ml-5">
-                    Elimina o risco da operação assim que a primeira parcial for executada.
-                  </p>
+                  <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Assimetria Intradia</span>
                 </div>
+                {config.adaptiveThresholdEnabled && (
+                  <div className="space-y-2">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Percentil do dia</label>
+                        <span className="font-mono text-emerald-400 font-semibold">P{Math.round((config.adaptiveThresholdPercentile ?? 0.6) * 100)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.5"
+                        max="0.9"
+                        step="0.05"
+                        value={config.adaptiveThresholdPercentile ?? 0.6}
+                        onChange={(e) => handleConfigChange('adaptiveThresholdPercentile', Number(e.target.value))}
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Piso × média do dia</label>
+                        <span className="font-mono text-emerald-400 font-semibold">{(config.adaptiveFloorMultiple ?? 1.3).toFixed(1)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="1"
+                        max="2.5"
+                        step="0.1"
+                        value={config.adaptiveFloorMultiple ?? 1.3}
+                        onChange={(e) => handleConfigChange('adaptiveFloorMultiple', Number(e.target.value))}
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Janela do Medidor</label>
+                        <span className="font-mono text-emerald-400 font-semibold">{config.regimeLookbackBoxes} boxes</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="50"
+                        step="5"
+                        value={config.regimeLookbackBoxes}
+                        onChange={(e) => handleConfigChange('regimeLookbackBoxes', Number(e.target.value))}
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-400">Divergência de Fluxo mínima (escala-free)</label>
+                    <span className="font-mono text-emerald-400 font-semibold">
+                      {config.flowDivergenceMin ? `${Math.round(config.flowDivergenceMin * 100)}%` : 'desligada'}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="0.6"
+                    step="0.05"
+                    value={config.flowDivergenceMin ?? 0}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      handleConfigChange('flowDivergenceMin', v <= 0 ? undefined : v);
+                    }}
+                    className="w-full accent-emerald-500"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500 leading-snug">
+                  Ligado, o Delta Mínimo deixa de ser um número físico travado e vira uma régua que o próprio pregão
+                  desenha: corte = MAIOR entre o percentil escolhido das agressões do dia e o piso multiplicador.
+                </p>
               </div>
-            )}
-          </div>
-
-          {/* Trailing Stop Móvel */}
-          <div className="space-y-3.5 bg-slate-950/70 p-4 rounded-lg border border-slate-800">
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.trailingStop}
-                  onChange={(e) => handleConfigChange('trailingStop', e.target.checked)}
-                  className="w-4 h-4 rounded accent-amber-500 cursor-pointer"
-                />
-                <span className="flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5 text-amber-400" />
-                  Trailing Stop Dinâmico
-                </span>
-              </label>
-              <span
-                className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-                  config.trailingStop ? 'text-amber-300 bg-amber-500/20' : 'text-slate-500 bg-slate-900'
-                }`}
-              >
-                {config.trailingStop ? 'ATIVO' : 'DESATIVADO'}
-              </span>
             </div>
+          </CollapsibleSection>
 
-            {config.trailingStop && (
-              <div className="space-y-3 pt-1">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-slate-400">Gatilho de Ativação do Trailing:</span>
-                    <span className="font-mono text-amber-400 font-semibold">
-                      +{config.trailingActivationPoints} pts a favor
-                    </span>
+          {/* Tendência do Fluxo & Direcionalidade */}
+          <CollapsibleSection
+            title="Tendência do Fluxo & Direcionalidade (Anti-Serra)"
+            icon={Activity}
+            trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">DIRECIONALIDADE</span>}
+            summary={`${config.flowTrendFilterEnabled ? `CVD ${config.flowTrendLookback ?? 20}b` : 'tendência off'} · ${config.consolidationFilterEnabled ? 'ER anti-acumulação' : 'acumulação off'} · ${config.exhaustionFilterEnabled ? 'exaustão on' : 'exaustão off'}`}
+            defaultOpen={true}
+          >
+            <div className="space-y-3 text-xs">
+              {/* Filtro de Tendência do Fluxo */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.flowTrendFilterEnabled === true}
+                      onChange={(e) => handleConfigChange('flowTrendFilterEnabled', e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
+                    />
+                    <span className="font-semibold">Filtro de Tendência do Fluxo (CVD)</span>
+                  </label>
+                  <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Sentido Único</span>
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Verde (CVD subindo) só compra; vermelho (CVD caindo) só venda. O sinal contra o fluxo é descartado.
+                </p>
+                {config.flowTrendFilterEnabled === true && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400">Janela da inclinação</label>
+                      <span className="font-mono text-emerald-400 font-semibold">
+                        {config.flowTrendLookback ?? 20} boxes
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="3"
+                      max="40"
+                      step="1"
+                      value={config.flowTrendLookback ?? 20}
+                      onChange={(e) => handleConfigChange('flowTrendLookback', Number(e.target.value))}
+                      className="w-full accent-emerald-500"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min="50"
-                    max="200"
-                    step="10"
-                    value={config.trailingActivationPoints}
-                    onChange={(e) => handleConfigChange('trailingActivationPoints', Number(e.target.value))}
-                    className="w-full accent-amber-500"
-                  />
-                  <span className="text-[10px] text-slate-500">
-                    O robô começa a arrastar o Stop Loss assim que o trade alcançar esta pontuação.
-                  </span>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-slate-400">Distância de Proteção (Dist. da Máxima):</span>
-                    <span className="font-mono text-amber-400 font-semibold">
-                      {config.trailingDistancePoints} pts ({formatBoxes(config.trailingDistancePoints, config.boxPoints)} box {renkoScaleLabel(config.boxPoints, asset)})
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="25"
-                    max="150"
-                    step="25"
-                    value={config.trailingDistancePoints}
-                    onChange={(e) => handleConfigChange('trailingDistancePoints', Number(e.target.value))}
-                    className="w-full accent-amber-500"
-                  />
-                  <span className="text-[10px] text-slate-500">
-                    O Stop Loss acompanha o preço ficando sempre a {config.trailingDistancePoints} pts
-                    do topo ou fundo mais alto alcançado.
-                  </span>
-                </div>
-
-                <div className="p-2 rounded bg-amber-500/10 border border-amber-500/20 text-[10px] text-amber-300">
-                  🛡️ <strong>Trailing Móvel MT5</strong>: O stop só caminha no sentido favorável, travando lucros crescentes conforme os blocos avançam.
-                </div>
+                )}
               </div>
-            )}
-          </div>
+
+              {/* Filtro de Acumulação / Consolidação */}
+              <div className="pt-2 mt-1 border-t border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.consolidationFilterEnabled}
+                      onChange={(e) => handleConfigChange('consolidationFilterEnabled', e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
+                    />
+                    <span className="font-semibold">Filtro de Acumulação (range curto - anti-serra)</span>
+                  </label>
+                  <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">Anti-serra</span>
+                </div>
+                {config.consolidationFilterEnabled && (
+                  <div className="space-y-2">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Janela da Direcionalidade</label>
+                        <span className="font-mono text-emerald-400 font-semibold">{config.consolidationLookbackBoxes} boxes</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="4"
+                        max="30"
+                        step="1"
+                        value={config.consolidationLookbackBoxes}
+                        onChange={(e) => handleConfigChange('consolidationLookbackBoxes', Number(e.target.value))}
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-slate-400">Corte de Eficiência (ER)</label>
+                        <span className="font-mono text-emerald-400 font-semibold">{config.consolidationErMax.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.05"
+                        max="0.60"
+                        step="0.05"
+                        value={config.consolidationErMax}
+                        onChange={(e) => handleConfigChange('consolidationErMax', Number(e.target.value))}
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Filtro de Exaustão */}
+              <div className="pt-2 mt-1 border-t border-slate-800 space-y-2">
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.exhaustionFilterEnabled}
+                    onChange={(e) => handleConfigChange('exhaustionFilterEnabled', e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
+                  />
+                  <span className="font-semibold">Filtro de Exaustão de Fluxo</span>
+                </label>
+                {config.exhaustionFilterEnabled && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400">Força mínima vs box anterior</label>
+                      <span className="font-mono text-emerald-400 font-semibold">{Math.round(config.exhaustionDeltaRatio * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.3"
+                      max="0.9"
+                      step="0.05"
+                      value={config.exhaustionDeltaRatio}
+                      onChange={(e) => handleConfigChange('exhaustionDeltaRatio', Number(e.target.value))}
+                      className="w-full accent-emerald-500"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </CollapsibleSection>
         </div>
-      </CollapsibleSection>
       )}
 
-      {/* BLOCO 5: JANELA DE HORÁRIOS DAY TRADE & CONTA HEDGE MT5 */}
-      <div className="flex flex-col gap-2.5">
-        {/* Janela de Horários (B3) */}
-        <CollapsibleSection
-          title="5. Janela de Horários de Negociação (Day Trade B3)"
-          icon={Clock}
-          trailing={
-            <span className="text-[10px] font-mono text-slate-500 shrink-0">
-              {config.tradingHoursEnabled ? 'ATIVA' : 'DESATIVADA'}
-            </span>
-          }
-          summary={
-            config.tradingHoursEnabled
-              ? `${config.tradingStartTime || '09:05'}→${config.tradingStopEntriesTime || '17:00'} · zeragem ${config.tradingCloseAllTime || '17:45'}`
-              : 'horário livre (filtro desativado)'
-          }
-        >
-          {/* o checkbox ficava no cabeçalho do bloco; no acordeão o cabeçalho é um botão, então ele
-              desce para o corpo, como primeira linha do grupo. */}
-          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={config.tradingHoursEnabled}
-              onChange={(e) => handleConfigChange('tradingHoursEnabled', e.target.checked)}
-              className="w-3.5 h-3.5 rounded accent-emerald-500"
-            />
-            <span>Habilitar filtro de horário</span>
-          </label>
+      {/* ========================================================================= */}
+      {/* ABA 3: GESTÃO DE RISCO, STOPS & LIMITES FINANCEIROS                       */}
+      {/* ========================================================================= */}
+      {activeTab === 'risk' && (
+        <div className="space-y-4 animate-in fade-in duration-150">
+          {/* Stop Loss & Take Profit */}
+          <CollapsibleSection
+            title="Stop Loss, Take Profit & Alvos da Ordem Mãe"
+            icon={Shield}
+            trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">RISK / REWARD</span>}
+            summary={`SL ${config.stopLossPoints}p · TP ${config.takeProfitPoints}p`}
+            defaultOpen={true}
+          >
+            <div className="space-y-3 text-xs">
+              {config.strategyMode === 'PULLBACK_RETEST' ? (
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400">Stop Loss Base</label>
+                      <span className="font-mono text-rose-400 font-semibold">
+                        {config.stopLossPoints} pts (R$ {slFinancial})
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="50"
+                      max="300"
+                      step="25"
+                      value={config.stopLossPoints}
+                      onChange={(e) => handleConfigChange('stopLossPoints', Number(e.target.value))}
+                      className="w-full accent-rose-500"
+                    />
+                  </div>
 
-          <div className="grid grid-cols-3 gap-2.5 text-xs">
-            <div>
-              <label className="block text-slate-400 text-[11px] mb-1">Início</label>
-              <input
-                type="time"
-                disabled={!config.tradingHoursEnabled}
-                value={config.tradingStartTime || '09:05'}
-                onChange={(e) => handleConfigChange('tradingStartTime', e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500 disabled:opacity-40"
-              />
-              <span className="text-[9px] text-slate-500 mt-0.5 block">Pós-Leilão</span>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400">Take Profit (Alvo Final)</label>
+                      <span className="font-mono text-emerald-400 font-semibold">
+                        {config.takeProfitPoints} pts (R$ {tpFinancial})
+                      </span>
+                    </div>
+                    <span className="block text-[10px] text-slate-500">
+                      edite na Boleta do gráfico (linha “Alvo”)
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 bg-slate-950/70 rounded-lg border border-slate-800 text-[11px] text-slate-400 space-y-1">
+                  <p>
+                    🧱 Na{' '}
+                    <strong className="text-emerald-300">
+                      {config.strategyMode === 'SIGNAL_STACK' ? 'Acumulação C/V' : 'Pirâmide & Confluência'}
+                    </strong>{' '}
+                    não existem Stop Loss e Take Profit globais:
+                  </p>
+                  <p>
+                    {config.strategyMode === 'SIGNAL_STACK' ? (
+                      <>· A saída é o SINAL OPOSTO: C fecha tudo que é V e vice-versa. Sem alvo e sem stop por contrato.</>
+                    ) : (
+                      <>· TP de cada pirâmide (+{config.pyramidTpPoints || 50} pts) e stop opcional são gerenciados por nível.</>
+                    )}
+                    <br />
+                    · Ordem mãe surfa a tendência até a inversão do fluxo (zeragem automática)
+                    {config.strategyMode === 'SIGNAL_STACK' ? '.' : ' + breakeven opcional da mãe no TP da pirâmide.'}
+                  </p>
+                </div>
+              )}
             </div>
+          </CollapsibleSection>
 
-            <div>
-              <label className="block text-slate-400 text-[11px] mb-1">Fim Novas Entradas</label>
-              <input
-                type="time"
-                disabled={!config.tradingHoursEnabled}
-                value={config.tradingStopEntriesTime || '17:00'}
-                onChange={(e) => handleConfigChange('tradingStopEntriesTime', e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500 disabled:opacity-40"
-              />
-              <span className="text-[9px] text-slate-500 mt-0.5 block">Bloqueia Sinais</span>
-            </div>
+          {/* Travas de Segurança da Sessão */}
+          <CollapsibleSection
+            title="Travas Financeiras da Sessão & Metas Diárias"
+            icon={DollarSign}
+            trailing={<span className="text-[10px] font-mono text-emerald-400 shrink-0">METAS B3</span>}
+            summary={`Stop R$ ${config.maxDailyLoss} · Meta R$ ${config.maxDailyProfit} · Máx ${config.maxDailyTrades || 10} trades`}
+            defaultOpen={true}
+          >
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-400 mb-1">Perda Diária Máx. (Stop Diário)</label>
+                  <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded px-2 py-1">
+                    <span className="text-slate-500">R$</span>
+                    <input
+                      type="number"
+                      value={config.maxDailyLoss}
+                      onChange={(e) => handleConfigChange('maxDailyLoss', Number(e.target.value))}
+                      className="w-full bg-transparent text-slate-100 font-mono text-xs focus:outline-hidden"
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label className="block text-slate-400 text-[11px] mb-1">Zeragem Compulsória</label>
-              <input
-                type="time"
-                disabled={!config.tradingHoursEnabled}
-                value={config.tradingCloseAllTime || '17:45'}
-                onChange={(e) => handleConfigChange('tradingCloseAllTime', e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500 disabled:opacity-40"
-              />
-              <span className="text-[9px] text-slate-500 mt-0.5 block">Fecha Aberto</span>
-            </div>
-          </div>
-          <p className="text-[11px] text-slate-500">
-            {config.tradingHoursEnabled
-              ? `O robô só abre posições entre ${config.tradingStartTime} e ${config.tradingStopEntriesTime}. Às ${config.tradingCloseAllTime}, todas as ordens em aberto são encerradas a mercado.`
-              : 'Filtro desativado: O robô operará em qualquer horário que receber ticks do mercado.'}
-          </p>
-        </CollapsibleSection>
-
-        {/* Conta Hedge e Preenchimento */}
-        <CollapsibleSection
-          title="6. Modo de Conta MT5 & Execução B3"
-          icon={ArrowRightLeft}
-          trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">{config.accountMode}</span>}
-          summary={`${config.accountMode} · ${config.maxSimultaneousPositions} posição(ões) · ${
-            config.hedgeOppositeAction === 'ALLOW_SIMULTANEOUS'
-              ? 'hedge simultâneo'
-              : config.hedgeOppositeAction === 'CLOSE_OPPOSITE'
-                ? 'fecha a oposta'
-                : 'ignora o novo'
-          }`}
-        >
-          <div className="space-y-2.5 text-xs">
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-slate-400 text-[11px] mb-1">Modo de Conta</label>
-                <select
-                  value={config.accountMode}
-                  onChange={(e) =>
-                    handleConfigChange('accountMode', e.target.value as 'HEDGE' | 'NETTING')
-                  }
-                  className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500"
-                >
-                  <option value="HEDGE">Conta Hedge</option>
-                  <option value="NETTING">Conta Netting</option>
-                </select>
+                <div>
+                  <label className="block text-slate-400 mb-1">Meta Diária de Lucro</label>
+                  <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded px-2 py-1">
+                    <span className="text-slate-500">R$</span>
+                    <input
+                      type="number"
+                      value={config.maxDailyProfit}
+                      onChange={(e) => handleConfigChange('maxDailyProfit', Number(e.target.value))}
+                      className="w-full bg-transparent text-slate-100 font-mono text-xs focus:outline-hidden"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div>
-                <label className="block text-slate-400 text-[11px] mb-1">Máx. Posições</label>
+                <label className="block text-slate-400 mb-1">Trava de Quantidade de Trades no Dia</label>
                 <input
                   type="number"
                   min="1"
-                  max="8"
-                  value={config.maxSimultaneousPositions}
+                  max="50"
+                  value={config.maxDailyTrades || 10}
+                  onChange={(e) => handleConfigChange('maxDailyTrades', Number(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-emerald-500 focus:outline-hidden"
+                />
+                <span className="text-[10px] text-slate-500 mt-0.5 block">
+                  O EA bloqueia novas ordens após atingir esse limite na sessão.
+                </span>
+              </div>
+            </div>
+          </CollapsibleSection>
+
+          {/* Realização Parcial, Breakeven & Trailing Stop Móvel */}
+          {config.strategyMode === 'PULLBACK_RETEST' && (
+            <CollapsibleSection
+              title="Realização Parcial, Breakeven Automático & Trailing Stop Móvel"
+              icon={Target}
+              iconClass="text-neutral-400"
+              trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">EXECUÇÃO</span>}
+              summary={`parcial ${config.enablePartialExit ? `${config.partialContracts} ctros @ ${config.partialPoints}p` : 'off'} · breakeven ${config.moveStopToBreakevenOnPartial ? `+${config.breakevenOffsetPoints ?? 5}p` : 'off'} · trailing ${config.trailingStop ? `+${config.trailingActivationPoints}p / ${config.trailingDistancePoints}p` : 'off'}`}
+              defaultOpen={true}
+            >
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                {/* Realização Parcial & Breakeven */}
+                <div className="space-y-3 bg-slate-950/70 p-4 rounded-lg border border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.enablePartialExit}
+                        onChange={(e) => handleConfigChange('enablePartialExit', e.target.checked)}
+                        className="w-4 h-4 rounded accent-neutral-500 cursor-pointer"
+                      />
+                      <span>Habilitar Realização Parcial</span>
+                    </label>
+                    <span
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                        config.enablePartialExit ? 'text-neutral-300 bg-neutral-500/20' : 'text-slate-500 bg-slate-900'
+                      }`}
+                    >
+                      {config.enablePartialExit ? 'ATIVADA' : 'DESATIVADA'}
+                    </span>
+                  </div>
+
+                  {config.enablePartialExit && (
+                    <div className="space-y-3 pt-1">
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-slate-400">Alvo da Parcial:</span>
+                          <span className="font-mono text-neutral-400 font-semibold">
+                            +{config.partialPoints} pts (R${' '}
+                            {pointsToBRL(config.partialPoints, config.partialContracts, asset).toFixed(2)})
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="25"
+                          max="150"
+                          step="25"
+                          value={config.partialPoints}
+                          onChange={(e) => handleConfigChange('partialPoints', Number(e.target.value))}
+                          className="w-full accent-neutral-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 mb-1">Lote Parcial (Contratos)</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max={Math.max(1, config.contracts - 1)}
+                          value={config.partialContracts}
+                          onChange={(e) =>
+                            handleConfigChange('partialContracts', Math.max(1, Number(e.target.value)))
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-slate-100 font-mono focus:border-neutral-500 focus:outline-hidden"
+                        />
+                      </div>
+
+                      <div className="pt-1">
+                        <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={config.moveStopToBreakevenOnPartial}
+                            onChange={(e) => handleConfigChange('moveStopToBreakevenOnPartial', e.target.checked)}
+                            className="w-3.5 h-3.5 rounded accent-neutral-500 cursor-pointer"
+                          />
+                          <span>
+                            Mover Stop Loss para Breakeven (+{config.breakevenOffsetPoints} pts) ao bater parcial
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Trailing Stop Móvel */}
+                <div className="space-y-3 bg-slate-950/70 p-4 rounded-lg border border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.trailingStop}
+                        onChange={(e) => handleConfigChange('trailingStop', e.target.checked)}
+                        className="w-4 h-4 rounded accent-amber-500 cursor-pointer"
+                      />
+                      <span className="flex items-center gap-1.5">
+                        <Activity className="w-3.5 h-3.5 text-amber-400" />
+                        Trailing Stop Dinâmico
+                      </span>
+                    </label>
+                    <span
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                        config.trailingStop ? 'text-amber-300 bg-amber-500/20' : 'text-slate-500 bg-slate-900'
+                      }`}
+                    >
+                      {config.trailingStop ? 'ATIVO' : 'DESATIVADO'}
+                    </span>
+                  </div>
+
+                  {config.trailingStop && (
+                    <div className="space-y-3 pt-1">
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-slate-400">Gatilho de Ativação do Trailing:</span>
+                          <span className="font-mono text-amber-400 font-semibold">
+                            +{config.trailingActivationPoints} pts a favor
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="50"
+                          max="200"
+                          step="10"
+                          value={config.trailingActivationPoints}
+                          onChange={(e) => handleConfigChange('trailingActivationPoints', Number(e.target.value))}
+                          className="w-full accent-amber-500"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-slate-400">Distância de Proteção (Dist. da Máxima):</span>
+                          <span className="font-mono text-amber-400 font-semibold">
+                            {config.trailingDistancePoints} pts ({formatBoxes(config.trailingDistancePoints, config.boxPoints)} box {renkoScaleLabel(config.boxPoints, asset)})
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="25"
+                          max="150"
+                          step="25"
+                          value={config.trailingDistancePoints}
+                          onChange={(e) => handleConfigChange('trailingDistancePoints', Number(e.target.value))}
+                          className="w-full accent-amber-500"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </CollapsibleSection>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* ABA 4: JANELA DE HORÁRIOS B3 & EXECUÇÃO MT5                               */}
+      {/* ========================================================================= */}
+      {activeTab === 'schedule' && (
+        <div className="space-y-4 animate-in fade-in duration-150">
+          {/* Janela de Horários Day Trade */}
+          <CollapsibleSection
+            title="Janela de Horários de Negociação (Day Trade B3)"
+            icon={Clock}
+            trailing={
+              <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                {config.tradingHoursEnabled ? 'ATIVA' : 'DESATIVADA'}
+              </span>
+            }
+            summary={
+              config.tradingHoursEnabled
+                ? `${config.tradingStartTime || '09:05'}→${config.tradingStopEntriesTime || '17:00'} · zeragem ${config.tradingCloseAllTime || '17:45'}`
+                : 'horário livre (filtro desativado)'
+            }
+            defaultOpen={true}
+          >
+            <div className="space-y-3 text-xs">
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.tradingHoursEnabled}
+                  onChange={(e) => handleConfigChange('tradingHoursEnabled', e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-emerald-500"
+                />
+                <span className="font-semibold">Habilitar filtro de horário</span>
+              </label>
+
+              <div className="grid grid-cols-3 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-slate-400 text-[11px] mb-1">Início das Entradas</label>
+                  <input
+                    type="time"
+                    disabled={!config.tradingHoursEnabled}
+                    value={config.tradingStartTime || '09:05'}
+                    onChange={(e) => handleConfigChange('tradingStartTime', e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500 disabled:opacity-40"
+                  />
+                  <span className="text-[9px] text-slate-500 mt-0.5 block">Pós-Leilão</span>
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 text-[11px] mb-1">Fim Novas Entradas</label>
+                  <input
+                    type="time"
+                    disabled={!config.tradingHoursEnabled}
+                    value={config.tradingStopEntriesTime || '17:00'}
+                    onChange={(e) => handleConfigChange('tradingStopEntriesTime', e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500 disabled:opacity-40"
+                  />
+                  <span className="text-[9px] text-slate-500 mt-0.5 block">Bloqueia Sinais</span>
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 text-[11px] mb-1">Zeragem Compulsória</label>
+                  <input
+                    type="time"
+                    disabled={!config.tradingHoursEnabled}
+                    value={config.tradingCloseAllTime || '17:45'}
+                    onChange={(e) => handleConfigChange('tradingCloseAllTime', e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500 disabled:opacity-40"
+                  />
+                  <span className="text-[9px] text-slate-500 mt-0.5 block">Fecha Aberto</span>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {config.tradingHoursEnabled
+                  ? `O robô só abre posições entre ${config.tradingStartTime} e ${config.tradingStopEntriesTime}. Às ${config.tradingCloseAllTime}, todas as ordens em aberto são encerradas a mercado.`
+                  : 'Filtro desativado: O robô operará em qualquer horário que receber ticks do mercado.'}
+              </p>
+            </div>
+          </CollapsibleSection>
+
+          {/* Modo de Conta MT5 & Execução B3 */}
+          <CollapsibleSection
+            title="Modo de Conta MT5 & Execução B3"
+            icon={ArrowRightLeft}
+            trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">{config.accountMode}</span>}
+            summary={`${config.accountMode} · ${config.maxSimultaneousPositions} posição(ões) · ${
+              config.hedgeOppositeAction === 'ALLOW_SIMULTANEOUS'
+                ? 'hedge simultâneo'
+                : config.hedgeOppositeAction === 'CLOSE_OPPOSITE'
+                  ? 'fecha a oposta'
+                  : 'ignora o novo'
+            }`}
+            defaultOpen={true}
+          >
+            <div className="space-y-2.5 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-400 text-[11px] mb-1">Modo de Conta</label>
+                  <select
+                    value={config.accountMode}
+                    onChange={(e) =>
+                      handleConfigChange('accountMode', e.target.value as 'HEDGE' | 'NETTING')
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500"
+                  >
+                    <option value="HEDGE">Conta Hedge</option>
+                    <option value="NETTING">Conta Netting</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 text-[11px] mb-1">Máx. Posições Simultâneas</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="8"
+                    value={config.maxSimultaneousPositions}
+                    onChange={(e) =>
+                      handleConfigChange('maxSimultaneousPositions', Math.max(1, Number(e.target.value)))
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 text-[11px] mb-1">Comportamento em Sinal Oposto</label>
+                <select
+                  value={config.hedgeOppositeAction}
                   onChange={(e) =>
-                    handleConfigChange('maxSimultaneousPositions', Math.max(1, Number(e.target.value)))
+                    handleConfigChange(
+                      'hedgeOppositeAction',
+                      e.target.value as 'ALLOW_SIMULTANEOUS' | 'CLOSE_OPPOSITE' | 'IGNORE_NEW'
+                    )
                   }
                   className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500"
-                />
+                >
+                  <option value="ALLOW_SIMULTANEOUS">Permitir Compra & Venda Simultâneas (Hedge)</option>
+                  <option value="CLOSE_OPPOSITE">Fechar Posição Oposta antes de abrir nova</option>
+                  <option value="IGNORE_NEW">Ignorar novo sinal se já houver posição oposta</option>
+                </select>
+              </div>
+            </div>
+          </CollapsibleSection>
+
+          {/* Controles do Simulador de Mercado */}
+          <CollapsibleSection
+            title="Controles do Simulador de Mercado B3 & Teste Manual de Ordens"
+            icon={TrendingUp}
+            iconClass="text-neutral-400"
+            trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">{simulationSpeed}x</span>}
+            summary="velocidade do replay · 1 tick manual · agressão ±350 ctros · limpar fita & gráfico"
+            defaultOpen={true}
+          >
+            <div className="space-y-3">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs text-slate-400 mr-1">Velocidade:</span>
+                {[1, 5, 15, 30].map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => setSimulationSpeed(s)}
+                    className={`px-2.5 py-1 text-xs font-mono rounded transition-colors cursor-pointer ${
+                      simulationSpeed === s
+                        ? 'bg-neutral-500/20 text-neutral-300 font-bold border border-neutral-500/40'
+                        : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {s}x
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <button
+                  onClick={onStepTick}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors cursor-pointer"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  Avançar 1 Tick Manual
+                </button>
+
+                <button
+                  onClick={() => onInjectLargeAggression('BUY')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 rounded-lg border border-emerald-500/40 transition-colors cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  Simular Convergência de COMPRA (+350 ctros)
+                </button>
+
+                <button
+                  onClick={() => onInjectLargeAggression('SELL')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 rounded-lg border border-rose-500/40 transition-colors cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  Simular Convergência de VENDA (-350 ctros)
+                </button>
+
+                <button
+                  onClick={onResetData}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors cursor-pointer ml-auto"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Limpar Fita & Gráfico
+                </button>
+              </div>
+            </div>
+          </CollapsibleSection>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL DE CONFIGURAÇÃO DE PARÂMETROS DO MODELO / ROBÔ MÃE (ENGRENAGEM ⚙️)  */}
+      {/* ========================================================================= */}
+      {editingModelItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="w-full max-w-2xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            {/* Cabeçalho do Modal */}
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-400">
+                  <Settings className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
+                    <span>Configurar Parâmetros Operacionais</span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-indigo-950 text-indigo-300 border border-indigo-800">
+                      {editingModelItem.targetAsset}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    {editingModelItem.name} — Parâmetros salvos e aplicados individualmente
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingModelItem(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Corpo com Grid de Parâmetros */}
+            <div className="space-y-3.5 text-xs">
+              {/* 1. Bloco Renko & Lote */}
+              <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800/80 space-y-2">
+                <div className="text-[11px] font-bold text-sky-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>1. Bloco Renko & Lote de Contratos</span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Tamanho do Bloco (pontos):
+                    </label>
+                    <input
+                      type="number"
+                      step={editingModelItem.targetAsset === 'WDO' ? 0.5 : editingModelItem.targetAsset === 'WIN' ? 5 : 50}
+                      value={editingModelParams.boxPoints ?? 50}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, boxPoints: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">
+                      Escala:{' '}
+                      {renkoScaleLabel(
+                        editingModelParams.boxPoints ?? 50,
+                        ASSETS[editingModelItem.targetAsset === 'BIT' ? 'BTCBR' : editingModelItem.targetAsset]
+                      )}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Contratos de Entrada (Lote):
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={editingModelParams.contracts ?? 1}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, contracts: Math.max(1, Number(e.target.value) || 1) }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">Volume enviado por ordem</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Stop Loss & Take Profit */}
+              <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800/80 space-y-2">
+                <div className="text-[11px] font-bold text-rose-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Target className="w-3.5 h-3.5" />
+                  <span>2. Alvos e Proteção (Pontos)</span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Stop Loss (pontos):
+                    </label>
+                    <input
+                      type="number"
+                      step={editingModelItem.targetAsset === 'WDO' ? 0.5 : 5}
+                      value={editingModelParams.stopLossPoints ?? 0}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, stopLossPoints: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">0 = Saída por virada de fluxo</span>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Take Profit (pontos):
+                    </label>
+                    <input
+                      type="number"
+                      step={editingModelItem.targetAsset === 'WDO' ? 0.5 : 5}
+                      value={editingModelParams.takeProfitPoints ?? 0}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, takeProfitPoints: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">0 = Surfe contínuo até reversão</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Breakeven & Trailing Stop */}
+              <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800/80 space-y-2">
+                <div className="text-[11px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>3. Gestão Dinâmica: Breakeven & Trailing Stop</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Gatilho BE (pts):
+                    </label>
+                    <input
+                      type="number"
+                      step={editingModelItem.targetAsset === 'WDO' ? 0.5 : 5}
+                      value={editingModelParams.breakevenTriggerPoints ?? 0}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, breakevenTriggerPoints: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">0 = BE desativado</span>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Offset / Trava BE (pts):
+                    </label>
+                    <input
+                      type="number"
+                      step={editingModelItem.targetAsset === 'WDO' ? 0.5 : 5}
+                      value={editingModelParams.breakevenOffsetPoints ?? 0}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, breakevenOffsetPoints: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">Garante lucro no 0 a 0</span>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Trailing Stop (Distância pts):
+                    </label>
+                    <input
+                      type="number"
+                      step={editingModelItem.targetAsset === 'WDO' ? 0.5 : 5}
+                      value={editingModelParams.trailingDistancePoints ?? 0}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({
+                          ...p,
+                          trailingDistancePoints: Number(e.target.value) || 0,
+                          trailingStop: Number(e.target.value) > 0,
+                        }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">Rastreamento de stop</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. Gatilhos & Filtros Quantitativos de Fluxo */}
+              <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800/80 space-y-2">
+                <div className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>4. Gatilho de Entrada & Filtros de Fluxo</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Delta Mínimo de Agressão (Δ):
+                    </label>
+                    <input
+                      type="number"
+                      value={editingModelParams.minDeltaThreshold ?? 150}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, minDeltaThreshold: Number(e.target.value) || 0 }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    />
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">Exige saldo de agressão no box</span>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-400 text-[10px] mb-1">
+                      Tipo de Entrada / Disparo:
+                    </label>
+                    <select
+                      value={editingModelParams.entryTriggerType || 'MARKET_ON_CLOSE'}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({
+                          ...p,
+                          entryTriggerType: e.target.value as 'MARKET_ON_CLOSE' | 'PULLBACK_ENTRY',
+                        }))
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono focus:border-indigo-500 focus:outline-hidden"
+                    >
+                      <option value="MARKET_ON_CLOSE">A Mercado (Fechamento do Box)</option>
+                      <option value="PULLBACK_ENTRY">Ordem Limitada (Reteste da Abertura)</option>
+                    </select>
+                    <span className="text-[9px] text-slate-500 mt-0.5 block">Momento exato da execução</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editingModelParams.flowTrendFilterEnabled ?? true}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, flowTrendFilterEnabled: e.target.checked }))
+                      }
+                      className="rounded border-slate-700 text-indigo-600 focus:ring-0"
+                    />
+                    <span className="text-[11px] text-slate-300">Filtro de Tendência do Fluxo</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editingModelParams.antiClimaxFilterEnabled ?? true}
+                      onChange={(e) =>
+                        setEditingModelParams((p) => ({ ...p, antiClimaxFilterEnabled: e.target.checked }))
+                      }
+                      className="rounded border-slate-700 text-indigo-600 focus:ring-0"
+                    />
+                    <span className="text-[11px] text-slate-300">Filtro Anti-Clímax</span>
+                  </label>
+                </div>
               </div>
             </div>
 
-            <div>
-              <label className="block text-slate-400 text-[11px] mb-1">Comportamento em Sinal Oposto</label>
-              <select
-                value={config.hedgeOppositeAction}
-                onChange={(e) =>
-                  handleConfigChange(
-                    'hedgeOppositeAction',
-                    e.target.value as 'ALLOW_SIMULTANEOUS' | 'CLOSE_OPPOSITE' | 'IGNORE_NEW'
-                  )
-                }
-                className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1.5 text-slate-100 font-mono text-xs focus:border-emerald-500"
+            {/* Rodapé com Botões de Ação */}
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setEditingModelItem(null)}
+                className="px-4 py-2 rounded-xl border border-slate-700 hover:bg-slate-800 text-xs font-semibold text-slate-300 transition-colors cursor-pointer"
               >
-                <option value="ALLOW_SIMULTANEOUS">Permitir Compra & Venda Simultâneas (Hedge)</option>
-                <option value="CLOSE_OPPOSITE">Fechar Posição Oposta antes de abrir nova</option>
-                <option value="IGNORE_NEW">Ignorar novo sinal se já houver posição oposta</option>
-              </select>
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveModelConfig}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition-all cursor-pointer shadow-lg active:scale-95"
+              >
+                <Save className="w-4 h-4" />
+                <span>Salvar Configuração 💾</span>
+              </button>
             </div>
           </div>
-        </CollapsibleSection>
-      </div>
-
-      {/* BLOCO 7: CONTROLE DO SIMULADOR E TESTES DE AGRESSÃO */}
-      <CollapsibleSection
-        title="Controles do Simulador de Mercado B3 & Teste Manual de Ordens"
-        icon={TrendingUp}
-        iconClass="text-neutral-400"
-        trailing={<span className="text-[10px] font-mono text-slate-500 shrink-0">{simulationSpeed}x</span>}
-        summary="velocidade do replay · 1 tick manual · agressão ±350 ctros · limpar fita & gráfico"
-      >
-        {/* os botões de velocidade ficavam no cabeçalho do bloco; como o cabeçalho do acordeão é um
-            botão, eles descem para o corpo, na primeira linha. */}
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-xs text-slate-400 mr-1">Velocidade:</span>
-          {[1, 5, 15, 30].map((s) => (
-            <button
-              key={s}
-              onClick={() => setSimulationSpeed(s)}
-              className={`px-2.5 py-1 text-xs font-mono rounded transition-colors cursor-pointer ${
-                simulationSpeed === s
-                  ? 'bg-neutral-500/20 text-neutral-300 font-bold border border-neutral-500/40'
-                  : 'bg-slate-900 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {s}x
-            </button>
-          ))}
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <button
-            onClick={onStepTick}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors cursor-pointer"
-          >
-            <SkipForward className="w-3.5 h-3.5" />
-            Avançar 1 Tick Manual
-          </button>
-
-          <button
-            onClick={() => onInjectLargeAggression('BUY')}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 rounded-lg border border-emerald-500/40 transition-colors cursor-pointer"
-          >
-            <Zap className="w-3.5 h-3.5" />
-            Simular Convergência de COMPRA (+350 ctros)
-          </button>
-
-          <button
-            onClick={() => onInjectLargeAggression('SELL')}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 rounded-lg border border-rose-500/40 transition-colors cursor-pointer"
-          >
-            <Zap className="w-3.5 h-3.5" />
-            Simular Convergência de VENDA (-350 ctros)
-          </button>
-
-          <button
-            onClick={onResetData}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors cursor-pointer ml-auto"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Limpar Fita & Gráfico
-          </button>
-        </div>
-      </CollapsibleSection>
-
+      )}
     </div>
   );
 };

@@ -221,7 +221,7 @@ import { TechnicalEvaluationView } from './components/TechnicalEvaluationView';
 import { AlertChip } from './components/AlertChip';
 import { ActiveEAsChartHud } from './components/ActiveEAsChartHud';
 import { AssetStrategyPanel } from './components/AssetStrategyPanel';
-import { loadStoredAssetStrategies, saveStoredAssetStrategies, AssetStrategyState, StrategyCustomParams, StrategyExecutionMode, isOrderMatchingStrategy } from './types/assetStrategies';
+import { loadStoredAssetStrategies, saveStoredAssetStrategies, AssetStrategyState, StrategyCustomParams, StrategyExecutionMode, isOrderMatchingStrategy, DEFAULT_STRATEGIES_BY_ASSET } from './types/assetStrategies';
 
 import { StrategyLibraryService, mergeConfig, splitStrategyPatch } from './services/strategyLibraryService';
 
@@ -891,33 +891,93 @@ export default function App() {
 
   useEffect(() => {
     saveStoredAssetStrategies(assetStrategies);
-  }, [assetStrategies]);
+    if (!allDirectionalRobotsRef.current) return;
+    // Multi-ativos: estratégias ativas em QUALQUER um dos três ativos mantêm seus robôs autorizados
+    const allActiveStrats = Object.values(assetStrategies).flat();
+    for (const r of Object.values(allDirectionalRobotsRef.current)) {
+      const isAuth = allActiveStrats.some((s) => {
+        if (!s.isActive) return false;
+        if (s.magic === r.magic) return true;
+        const pairItem = STRATEGY_EA_CATALOG.find((cat) => cat.buyMagic === s.magic || cat.sellMagic === s.magic);
+        return Boolean(pairItem && (pairItem.buyMagic === r.magic || pairItem.sellMagic === r.magic));
+      });
+      if (isAuth) {
+        r.activate();
+      } else {
+        r.pause();
+      }
+    }
+    syncDirectionalSnapshots();
+  }, [assetStrategies, syncDirectionalSnapshots]);
 
-  const handleToggleStrategyActive = useCallback((strategyId: string) => {
+  const handleToggleStrategyActive = useCallback((strategyId: string, explicitAssetKey?: AssetKey) => {
     setAssetStrategies((prev) => {
-      const k = toAssetKey(asset.id);
+      // Localiza o ativo correto da estratégia para suportar múltiplos ativos rodando juntos
+      const k = explicitAssetKey || (Object.keys(prev) as AssetKey[]).find((key) =>
+        prev[key]?.some((s) => s.id === strategyId)
+      ) || toAssetKey(asset.id);
+
       const list = prev[k] || [];
       const nextList = list.map((s) => {
         if (s.id !== strategyId) return s;
         const nextActive = !s.isActive;
-        // Só sincroniza disparo ao vivo no MT5 se o operador estiver explicitamente em modo AO_VIVO
-        if (strategyExecutionMode === 'AO_VIVO') {
-          if (s.magic === 102030) {
-            setConfig((c) => ({ ...c, active: nextActive }));
+        // Robô Principal (102030 ou mãe): se for o ativo atualmente focado, sincroniza com config.active
+        if (s.magic === 102030 || s.id.includes('mother')) {
+          if (k === toAssetKey(asset.id)) {
+            setConfig((c) => {
+              const updated = { ...c, active: nextActive, lastSavedTimestamp: Date.now() };
+              EaConfigService.saveConfig(updated);
+              return updated;
+            });
           }
-          if (s.magic === 100001 || s.magic === 100002) {
-            handleToggleDirectionalRobot(s.magic as DirectionalMagic);
+          // Persiste também no slot do ativo específico
+          const assetCfg = EaConfigService.loadSavedConfigForAsset(k);
+          EaConfigService.saveConfigForAsset(k, { ...assetCfg, active: nextActive });
+        } else if (ALL_DIRECTIONAL_MAGICS.has(s.magic)) {
+          // Ativa ou pausa os robôs direcionais do par (Compra e Venda) no catálogo
+          const pairItem = STRATEGY_EA_CATALOG.find((cat) => cat.buyMagic === s.magic || cat.sellMagic === s.magic);
+          const magicsToToggle = pairItem ? [pairItem.buyMagic, pairItem.sellMagic] : [s.magic];
+
+          for (const m of magicsToToggle) {
+            const target = allDirectionalRobotsRef.current?.[m];
+            if (target) {
+              if (nextActive) {
+                target.activate();
+              } else {
+                target.pause();
+              }
+              if (strategyExecutionMode === 'AO_VIVO') {
+                target.setExecutionMode('LIVE');
+              } else {
+                target.setExecutionMode('PAPER');
+              }
+              // Atualiza os parâmetros operacionais se houver customParams
+              if (s.customParams) {
+                target.updateConfig({
+                  contracts: s.customParams.contracts || config.contracts || 1,
+                  stopLossPoints: s.customParams.stopLossPoints || (target.direction === 'BUY' ? 100 : 100),
+                  takeProfitPoints: s.customParams.takeProfitPoints || (target.direction === 'BUY' ? 50 : 50),
+                  trailingStop: Boolean((s.customParams.trailingActivationPoints || 0) > 0 || (s.customParams.trailingStopPoints || 0) > 0),
+                  trailingActivationPoints: s.customParams.trailingActivationPoints,
+                  trailingDistancePoints: s.customParams.trailingDistancePoints || s.customParams.trailingStopPoints,
+                  breakevenOffsetPoints: s.customParams.breakevenOffsetPoints,
+                });
+              }
+            }
           }
+          syncDirectionalSnapshots();
         }
         return { ...s, isActive: nextActive };
       });
       return { ...prev, [k]: nextList };
     });
-  }, [asset.id, strategyExecutionMode, handleToggleDirectionalRobot]);
+  }, [asset.id, config.contracts, strategyExecutionMode, syncDirectionalSnapshots]);
 
-  const handleToggleStrategyHedge = useCallback((strategyId: string) => {
+  const handleToggleStrategyHedge = useCallback((strategyId: string, explicitAssetKey?: AssetKey) => {
     setAssetStrategies((prev) => {
-      const k = toAssetKey(asset.id);
+      const k = explicitAssetKey || (Object.keys(prev) as AssetKey[]).find((key) =>
+        prev[key]?.some((s) => s.id === strategyId)
+      ) || toAssetKey(asset.id);
       const list = prev[k] || [];
       const nextList = list.map((s) => (s.id === strategyId ? { ...s, isHedged: !s.isHedged } : s));
       return { ...prev, [k]: nextList };
@@ -2819,7 +2879,29 @@ export default function App() {
           const newDirOrdersToAdd: TradeOrder[] = [];
           const allClosed: typeof directionalRobots.buy.positions = [];
 
+          const closedSymbol = (result.closedBox as any)?.symbol || config.symbol;
+          const boxAssetKey = toAssetKey(closedSymbol || asset.id);
+          const activeStratsForAsset = assetStrategies[boxAssetKey] || [];
+
           for (const robot of allRobotsForSignal) {
+            // VERIFICAÇÃO ESTRITA: O robô SÓ pode processar sinais se sua estratégia estiver ATIVA no ativo selecionado
+            const isAuthorized = activeStratsForAsset.some((s) => {
+              if (!s.isActive) return false;
+              if (s.magic === robot.magic) return true;
+              const pairItem = STRATEGY_EA_CATALOG.find((cat) => cat.buyMagic === s.magic || cat.sellMagic === s.magic);
+              return Boolean(pairItem && (pairItem.buyMagic === robot.magic || pairItem.sellMagic === robot.magic));
+            });
+
+            if (!isAuthorized) {
+              if (!robot.paused) robot.pause();
+              continue;
+            }
+
+            // No replay, robôs direcionais só abrem ordem se OPERA (ON) estiver ativo
+            if (isReplayingRef.current && !replayOperates) {
+              continue;
+            }
+
             const sigRes = robot.onSignal(signalType, result.closedBox.index, tick.price);
             if (sigRes.closed.length > 0) {
               allClosed.push(...sigRes.closed);
@@ -3059,13 +3141,12 @@ export default function App() {
 
 
               // 2. DISPARO NA DIREÇÃO ATUAL:
-
-              // Apenas se o robô estiver ativo e dentro do horário configurado
-
-              if (!config.active && !(isReplayingRef.current && replayOperates)) {
-
+              // O Robô Principal (102030) SÓ abre ordens se estiver EXPLICITAMENTE ATIVO (config.active === true)
+              // E no replay, se OPERA (ON) estiver ativado (replayOperates === true).
+              const isMainRobotArmed = Boolean(config.active);
+              const canOperateInReplay = isReplayingRef.current ? Boolean(replayOperates) : true;
+              if (!isMainRobotArmed || !canOperateInReplay) {
                 return updatedPrev;
-
               }
 
 
@@ -3462,31 +3543,27 @@ export default function App() {
 
 
             // Calcula o preço do reteste/pullback na entrada
-
             let limitPrice = tick.price;
-
             if (isPullbackMode) {
-
               if (config.pullbackTarget === 'BOX_OPEN') {
-
                 limitPrice = result.closedBox.open; // Retorna 100% até a abertura onde o bloco iniciou
-
               } else if (config.pullbackTarget === 'BOX_50_PCT') {
-
                 limitPrice = (result.closedBox.open + result.closedBox.close) / 2; // Retorno de 50%
-
               } else {
-
+                let customPts = config.pullbackCustomPoints || 0;
+                // No Mini Dólar (WDO), limita o recuo customizado para não ultrapassar o tamanho do box (evita ordem órfã)
+                if (asset.id === 'WDO' && customPts > (config.boxPoints || 2.5)) {
+                  customPts = (config.boxPoints || 2.5) * 0.5;
+                }
                 limitPrice =
-
                   signalType === 'BUY'
-
-                    ? result.closedBox.close - config.pullbackCustomPoints
-
-                    : result.closedBox.close + config.pullbackCustomPoints;
-
+                    ? result.closedBox.close - customPts
+                    : result.closedBox.close + customPts;
               }
-
+              // Arredonda rigorosamente para o tick size do ativo (0.5 no WDO, 5 no WIN)
+              if (asset.tickSize && asset.tickSize > 0) {
+                limitPrice = Math.round(limitPrice / asset.tickSize) * asset.tickSize;
+              }
             }
 
 
@@ -3591,11 +3668,10 @@ export default function App() {
 
             setOrders((prev) => {
 
-              // Portões do Reteste — os MESMOS da Pirâmide. Este caminho não conferia
-
-              // nada: disparava ordem até com o Robô desligado ou fora da janela.
-
-              if (!config.active && !(isReplayingRef.current && replayOperates)) return prev;
+              // Portões do Reteste — os MESMOS da Pirâmide.
+              const isMainRobotArmed = Boolean(config.active);
+              const canOperateInReplay = isReplayingRef.current ? Boolean(replayOperates) : true;
+              if (!isMainRobotArmed || !canOperateInReplay) return prev;
 
               if (!isWithinTradingWindow(tick.timestamp, config, isReplayingRef.current)) return prev;
 
@@ -4005,9 +4081,9 @@ export default function App() {
 
                 entryPrice: ord.limitPrice,
 
-                fillTimestamp: Date.now(),
+                fillTimestamp: isReplayMode ? tick.timestamp : Date.now(),
 
-                fillTimeStr: new Date().toTimeString().split(' ')[0],
+                fillTimeStr: isReplayMode ? (tick.timeStr || new Date(tick.timestamp).toTimeString().split(' ')[0]) : new Date().toTimeString().split(' ')[0],
 
                 triggerReason: `Executado no Reteste da Entrada (${ord.limitPrice} pts)`,
 
@@ -4063,9 +4139,9 @@ export default function App() {
 
                 entryPrice: ord.limitPrice,
 
-                fillTimestamp: Date.now(),
+                fillTimestamp: isReplayMode ? tick.timestamp : Date.now(),
 
-                fillTimeStr: new Date().toTimeString().split(' ')[0],
+                fillTimeStr: isReplayMode ? (tick.timeStr || new Date(tick.timestamp).toTimeString().split(' ')[0]) : new Date().toTimeString().split(' ')[0],
 
                 triggerReason: `Executado no Reteste da Entrada (${ord.limitPrice} pts)`,
 
@@ -6596,6 +6672,9 @@ export default function App() {
       const nextConfig = StrategyLibraryService.resolveOperational(updatedStrategy, { ...prev, ...runtime, ...operational, ...patch });
       const finalConfig: AutomationConfig = { ...nextConfig, ...patch };
       EaConfigService.saveConfig(finalConfig);
+      const aKey = toAssetKey(asset.id || finalConfig.symbol);
+      EaConfigService.saveConfigForAsset(aKey, finalConfig);
+      setConfigsByAsset((prevMap) => ({ ...prevMap, [aKey]: finalConfig }));
       return finalConfig;
     });
   };
@@ -8432,15 +8511,25 @@ export default function App() {
           // Notifica os componentes imediatamente via evento para atualizar em tempo real
           window.dispatchEvent(new CustomEvent('replay_history_updated'));
 
-          const totalRunPnl = closedOrdersForReplay.reduce((acc, o) => acc + (o.financialResult || 0), 0);
           setAssetStrategies((prev) => {
             const k = toAssetKey(asset.id);
             const list = prev[k] || [];
-            const activeIdx = list.findIndex((s) => s.isActive);
-            const targetIdx = activeIdx >= 0 ? activeIdx : 0;
-            const nextList = list.map((s, idx) =>
-              idx === targetIdx ? { ...s, pnl: s.pnl + totalRunPnl, trades: s.trades + closedOrdersForReplay.length } : s
-            );
+            // Agrupa PnL e contagem de trades estritamente por Magic das ordens fechadas
+            const pnlByMagic: Record<number, { pnl: number; trades: number }> = {};
+            for (const o of closedOrdersForReplay) {
+              const m = o.magicNumber || 102030;
+              if (!pnlByMagic[m]) pnlByMagic[m] = { pnl: 0, trades: 0 };
+              pnlByMagic[m].pnl += o.financialResult || 0;
+              pnlByMagic[m].trades += 1;
+            }
+
+            const nextList = list.map((s) => {
+              const match = pnlByMagic[s.magic];
+              if (match) {
+                return { ...s, pnl: s.pnl + match.pnl, trades: s.trades + match.trades };
+              }
+              return s;
+            });
             return { ...prev, [k]: nextList };
           });
 
@@ -9260,10 +9349,12 @@ export default function App() {
 
     // 2. Carrega a configuração estritamente isolada do novo ativo
     const loadedNextConfig = EaConfigService.loadSavedConfigForAsset(nextAssetKey);
-    let saneBoxPoints = loadedNextConfig.boxPoints;
-    let saneDelta = loadedNextConfig.minDeltaThreshold ?? (id === 'WDO' ? 15 : 150);
-    let saneSL = loadedNextConfig.stopLossPoints;
-    let saneTP = loadedNextConfig.takeProfitPoints;
+    const defNext = EaConfigService.getDefaultConfigForAsset(nextAssetKey);
+
+    let saneBoxPoints = loadedNextConfig.boxPoints || defNext.boxPoints;
+    let saneDelta = loadedNextConfig.minDeltaThreshold ?? defNext.minDeltaThreshold;
+    let saneSL = loadedNextConfig.stopLossPoints || defNext.stopLossPoints;
+    let saneTP = loadedNextConfig.takeProfitPoints || defNext.takeProfitPoints;
 
     if (id === 'WDO') {
       if (!saneBoxPoints || saneBoxPoints > 5) saneBoxPoints = 2.5;
@@ -9271,18 +9362,35 @@ export default function App() {
       if (!saneSL || saneSL > 20) saneSL = 2.5;
       if (!saneTP || saneTP > 30) saneTP = 5.0;
     } else if (id === 'BTCBR' || (id as string) === 'BIT') {
-      if (!saneDelta || saneDelta > 50) saneDelta = 20;
+      if (!saneDelta || saneDelta > 100) saneDelta = 50;
+    } else if (id === 'WIN') {
+      if (!saneDelta || saneDelta < 150) saneDelta = 300;
+      if (!saneBoxPoints) saneBoxPoints = 50;
     }
 
     const updated: AutomationConfig = {
+      ...defNext,
       ...loadedNextConfig,
       boxPoints: saneBoxPoints,
       minDeltaThreshold: saneDelta,
       stopLossPoints: saneSL,
       takeProfitPoints: saneTP,
+      // Filtros memorizados por ativo com fallback nos valores ótimos
+      flowTrendFilterEnabled: loadedNextConfig.flowTrendFilterEnabled ?? defNext.flowTrendFilterEnabled ?? true,
+      flowTrendLookback: loadedNextConfig.flowTrendLookback ?? defNext.flowTrendLookback ?? 20,
+      antiClimaxFilterEnabled: loadedNextConfig.antiClimaxFilterEnabled ?? defNext.antiClimaxFilterEnabled ?? true,
+      antiClimaxMinScore: loadedNextConfig.antiClimaxMinScore ?? defNext.antiClimaxMinScore ?? 4,
+      antiClimaxMaxScore: loadedNextConfig.antiClimaxMaxScore ?? defNext.antiClimaxMaxScore ?? 6,
+      consolidationFilterEnabled: loadedNextConfig.consolidationFilterEnabled ?? defNext.consolidationFilterEnabled ?? true,
+      consolidationErMax: loadedNextConfig.consolidationErMax ?? defNext.consolidationErMax ?? (id === 'WDO' ? 0.25 : 0.35),
+      exhaustionFilterEnabled: loadedNextConfig.exhaustionFilterEnabled ?? defNext.exhaustionFilterEnabled ?? true,
+      adaptiveThresholdEnabled: loadedNextConfig.adaptiveThresholdEnabled ?? defNext.adaptiveThresholdEnabled ?? true,
+      adaptiveThresholdPercentile: loadedNextConfig.adaptiveThresholdPercentile ?? defNext.adaptiveThresholdPercentile ?? (id === 'WDO' ? 0.65 : 0.70),
+      adaptiveFloorMultiple: loadedNextConfig.adaptiveFloorMultiple ?? defNext.adaptiveFloorMultiple ?? (id === 'WDO' ? 1.2 : 1.6),
+      flowDivergenceMin: loadedNextConfig.flowDivergenceMin ?? defNext.flowDivergenceMin ?? (id === 'WDO' ? 0.35 : 0.50),
       assetId: id,
       symbol: chartSymbolFor(next),
-      active: unconfirmed ? false : loadedNextConfig.active,
+      active: unconfirmed ? false : (loadedNextConfig.active ?? false),
       lastSavedTimestamp: Date.now(),
     };
 
@@ -9419,6 +9527,48 @@ export default function App() {
       });
     }
 
+    // 4. Auto-ajusta e sincroniza as instâncias dos Robôs Direcionais com a escala e parâmetros ótimos do novo ativo
+    if (allDirectionalRobotsRef.current) {
+      const currentAssetStrats = assetStrategies[nextAssetKey] || DEFAULT_STRATEGIES_BY_ASSET[nextAssetKey] || [];
+      const stratMap = new Map<number, StrategyCustomParams>();
+      for (const s of currentAssetStrats) {
+        if (s.customParams) {
+          stratMap.set(s.magic, s.customParams);
+        }
+      }
+
+      for (const r of Object.values(allDirectionalRobotsRef.current)) {
+        r.setAsset(next);
+        const matchingStrat = currentAssetStrats.find((s) => {
+          if (s.magic === r.magic) return true;
+          const pairItem = STRATEGY_EA_CATALOG.find((cat) => cat.buyMagic === s.magic || cat.sellMagic === s.magic);
+          return Boolean(pairItem && (pairItem.buyMagic === r.magic || pairItem.sellMagic === r.magic));
+        });
+
+        if (matchingStrat && matchingStrat.isActive) {
+          r.activate();
+        } else {
+          r.pause();
+        }
+
+        const custom = stratMap.get(r.magic);
+        const rPatch: Partial<AutomationConfig> = {
+          assetId: id,
+          symbol: chartSymbolFor(next),
+          contracts: custom?.contracts ?? updated.contracts,
+          boxPoints: custom?.boxPoints ?? updated.boxPoints,
+          stopLossPoints: custom?.stopLossPoints ?? updated.stopLossPoints,
+          takeProfitPoints: custom?.takeProfitPoints ?? updated.takeProfitPoints,
+          breakevenOffsetPoints: custom?.breakevenOffsetPoints ?? updated.breakevenOffsetPoints,
+          trailingDistancePoints: custom?.trailingDistancePoints ?? updated.trailingDistancePoints,
+          minDeltaThreshold: custom?.minDeltaThreshold ?? updated.minDeltaThreshold,
+        };
+        r.updateConfig(rPatch);
+        r.resetBook();
+      }
+      syncDirectionalSnapshots();
+    }
+
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       setBfDiag(`ATIVO SELECIONADO → ${chartSymbolFor(next)} · box de ${assetParams.boxPoints} pts`);
       wsRef.current.send(JSON.stringify({
@@ -9521,18 +9671,14 @@ export default function App() {
   }, [asset.id]);
 
   const stats: TerminalStats = React.useMemo(() => {
-    const isReplaySession = Boolean(isReplaying || isReplayingRef.current || isSimulating);
-    const currentSessionType: 'DEMO' | 'REPLAY' = isReplaySession ? 'REPLAY' : 'DEMO';
-    const isReplayOrPaperStats = isReplaySession || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
-
     const isSameDayOrder = (ts?: number) => Boolean(ts && new Date(ts).toDateString() === new Date().toDateString());
 
+    // Estatísticas da plataforma real (DEMO / Live MT5): NUNCA inclui ordens de replay!
     const closed = orders.filter((o) => {
       if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') return false;
       if (!isOrderForAsset(o, asset)) return false;
-      const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
-      if (oSess !== currentSessionType) return false;
-      return isReplayOrPaperStats || (o.exitTimestamp ?? 0) >= sessionStartRef.current || isSameDayOrder(o.exitTimestamp);
+      if (o.is_replay || o.session_type === 'REPLAY') return false;
+      return (o.exitTimestamp ?? 0) >= sessionStartRef.current || isSameDayOrder(o.exitTimestamp);
     });
 
     const winning = closed.filter((o) => (o.financialResult || 0) > 0);
@@ -9806,13 +9952,11 @@ export default function App() {
     });
   }, [orders, asset, mt5State.status, isReplaying, isSimulating]);
 
-  // Lista de ordens estritamente isolada pela sessão atual (DEMO vs REPLAY)
-  // Alimenta abas de Histórico, Auditoria e Curva de Equity sem contaminação cruzada
+  // Lista de ordens estritamente da parte real para o ativo em tela (MT5 DEMO/Live)
+  // Alimenta abas de Ordens & Performance, Auditoria Intraday e Curva de Equity sem contaminação de replay
   const currentSessionOrders = React.useMemo(() => {
-    const isReplaySession = Boolean(isReplaying || isReplayingRef.current || isSimulating);
-    const currentSessionType: 'DEMO' | 'REPLAY' = isReplaySession ? 'REPLAY' : 'DEMO';
-    return orders.filter((o) => (o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY')) === currentSessionType);
-  }, [orders, isReplaying, isSimulating]);
+    return orders.filter((o) => !o.is_replay && o.session_type !== 'REPLAY' && isOrderForAsset(o, asset));
+  }, [orders, asset]);
 
   // =========================================================================
   // PnL E TRADES DINÂMICOS POR ESTRATÉGIA NO ATIVO EM TELA
@@ -10398,6 +10542,13 @@ export default function App() {
 
           });
 
+          setAssetStrategies((prev) => {
+            const k = toAssetKey(asset.id);
+            const list = prev[k] || [];
+            const nextList = list.map((s) => (s.magic === 102030 ? { ...s, isActive: active } : s));
+            return { ...prev, [k]: nextList };
+          });
+
           setReplayOperates(active);
 
           if (active && mt5State.bridgeOrdersBlocked) {
@@ -10429,7 +10580,7 @@ export default function App() {
 
         lastPrice={currentPrice}
 
-        openOrdersCount={openOrders.length}
+        openOrdersCount={openOrders.filter((o) => !o.is_replay && o.session_type !== 'REPLAY').length}
 
         mt5State={mt5State}
 
@@ -10467,7 +10618,7 @@ export default function App() {
 
         activeStrategyLive={!!config.strategyId && !!activeStrategy}
 
-        onOpenStudio={() => setActiveTab('eas')}
+        onOpenStudio={() => setActiveTab('settings')}
 
         onToggleReplayMode={handleToggleReplayMode}
 
@@ -10718,6 +10869,41 @@ export default function App() {
               <span className="text-slate-500 font-mono text-[9px]">(Sem Seed)</span>
             </button>
           )}
+
+          {/* HUD DE ESTRATÉGIAS ATIVAS NO ATIVO SELECIONADO: Mostra com clareza cristalina quais estratégias estão ligadas */}
+          {(() => {
+            const currentList = assetStrategies[toAssetKey(asset.id)] || [];
+            const activeList = currentList.filter((s) => s.isActive);
+            return (
+              <div
+                className="flex items-center gap-1.5 shrink-0 ml-2 px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-500/40 text-[10px] cursor-pointer hover:bg-indigo-900/60 transition-colors"
+                onClick={() => setActiveTab('chart')}
+                title={`Estratégias ativas em ${asset.primarySymbol} (${strategyExecutionMode}):\n` +
+                  (activeList.length > 0
+                    ? activeList.map((s) => `• ${s.name} (Magic ${s.magic}) [SL ${s.customParams?.stopLossPoints || 100}p / TP ${s.customParams?.takeProfitPoints || 50}p]`).join('\n')
+                    : 'Nenhuma estratégia ativa! Clique para abrir o painel e ativar.') +
+                  '\n\nClique para abrir o painel de Estratégias do Ativo.'}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${activeList.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                <span className="font-bold text-indigo-300 uppercase tracking-wider">Estratégias:</span>
+                {activeList.length === 0 ? (
+                  <span className="text-slate-400 font-bold">0 ATIVAS (PARADO)</span>
+                ) : (
+                  <div className="flex items-center gap-1">
+                    {activeList.map((s) => (
+                      <span
+                        key={s.id}
+                        className="px-1.5 py-0.2 rounded bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-semibold font-mono text-[9.5px]"
+                      >
+                        {s.name.replace('Robo', '').replace(' (Principal)', '').trim()}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <span className="text-indigo-400/80 font-mono text-[9px]">({strategyExecutionMode})</span>
+              </div>
+            );
+          })()}
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
 
@@ -10970,6 +11156,8 @@ ${lastReplay.source === 'REAL'
                   assetId={toAssetKey(asset.id)}
                   assetLabel={asset.label}
                   strategies={displayedAssetStrategies}
+                  allAssetStrategies={assetStrategies}
+                  onSelectAsset={handleSelectAsset}
                   currentScaleLabel={renkoScaleLabel(config.boxPoints, asset)}
                   currentBoxPoints={config.boxPoints}
                   executionMode={strategyExecutionMode}
@@ -10982,6 +11170,7 @@ ${lastReplay.source === 'REAL'
                   onCloseStrategyPositions={handleCloseStrategyPositions}
                   onCloseAllStrategiesPositions={handleCloseAllStrategiesPositions}
                   onUpdateParams={handleUpdateStrategyParams}
+                  onOpenMasterSettings={() => setActiveTab('settings')}
                 />
                 <RenkoFlowChart
                   rightContent={strategySelectorNode}
@@ -11213,6 +11402,12 @@ ${lastReplay.source === 'REAL'
                       const updated = { ...prev, active: nextVal, lastSavedTimestamp: Date.now() };
                       EaConfigService.saveConfig(updated);
                       return updated;
+                    });
+                    setAssetStrategies((prev) => {
+                      const k = toAssetKey(asset.id);
+                      const list = prev[k] || [];
+                      const nextList = list.map((s) => (s.magic === 102030 ? { ...s, isActive: nextVal } : s));
+                      return { ...prev, [k]: nextList };
                     });
                     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                       try {
@@ -11557,6 +11752,9 @@ ${lastReplay.source === 'REAL'
                   }
 
                   onToggleDirectionalRobot={handleToggleDirectionalRobot}
+                  assetStrategies={assetStrategies}
+                  onToggleStrategyActive={handleToggleStrategyActive}
+                  onSelectAsset={handleSelectAsset}
 
                 />
 

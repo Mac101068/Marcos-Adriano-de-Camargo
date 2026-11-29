@@ -42,11 +42,14 @@ export class OrderAuditService {
 
   /**
    * Salva a lista de ordens do pregão atual no LocalStorage, no livro DO ATIVO informado.
+   * Filtro rigoroso: salva exclusivamente ordens reais/DEMO do MT5, nunca ordens de replay.
    */
   static saveIntradayOrders(orders: TradeOrder[], assetId: AssetId = DEFAULT_ASSET_ID): void {
     try {
       const spec = ASSETS[assetId];
-      const safeOrders = spec ? orders.filter((o) => isOrderForAsset(o, spec)) : orders;
+      // Isola 100% o livro real: ordens de replay nunca entram no histórico intraday do ativo
+      const realOnly = orders.filter((o) => !o.is_replay && o.session_type !== 'REPLAY');
+      const safeOrders = spec ? realOnly.filter((o) => isOrderForAsset(o, spec)) : realOnly;
       localStorage.setItem(auditKeyForAsset(assetId), JSON.stringify(safeOrders));
     } catch {
       // Ignora erro de quota em navegadores restritos
@@ -66,7 +69,7 @@ export class OrderAuditService {
       if (raw) {
         const parsed = JSON.parse(raw) as TradeOrder[];
         if (Array.isArray(parsed)) {
-          // Purga ordens mock hardcoded antigas de demonstração e ordens de OUTROS ativos
+          // Purga ordens mock hardcoded antigas de demonstração, ordens de replay e ordens de OUTROS ativos
           const clean = parsed.filter((o) => {
             const id = o.id || '';
             const isMock =
@@ -75,7 +78,8 @@ export class OrderAuditService {
               id.startsWith('ord-pyr-') ||
               id.startsWith('init-ord-') ||
               id.startsWith('demo-');
-            return !isMock && isOrderForAsset(o, asset);
+            const isReplay = Boolean(o.is_replay || o.session_type === 'REPLAY');
+            return !isMock && !isReplay && isOrderForAsset(o, asset);
           });
           // Sanitiza ordens abertas longe demais do preço de referência do ativo
           const sanitized = clean.map((o) => {
@@ -129,7 +133,7 @@ export class OrderAuditService {
         if (raw) {
           const parsed = JSON.parse(raw) as TradeOrder[];
           if (Array.isArray(parsed)) {
-            // Remove completamente ordens mock e posições que ficaram presas como OPEN / PENDING_LIMIT
+            // Remove completamente ordens mock, ordens de replay e posições que ficaram presas como OPEN / PENDING_LIMIT
             const clean = parsed.filter((o) => {
               const id = o.id || '';
               const isMock =
@@ -138,8 +142,9 @@ export class OrderAuditService {
                 id.startsWith('ord-pyr-') ||
                 id.startsWith('init-ord-') ||
                 id.startsWith('demo-');
+              const isReplay = Boolean(o.is_replay || o.session_type === 'REPLAY');
               const isOrphanOpen = o.status === 'OPEN' || o.status === 'PENDING_LIMIT';
-              return !isMock && !isOrphanOpen;
+              return !isMock && !isReplay && !isOrphanOpen;
             });
 
             localStorage.setItem(key, JSON.stringify(clean));

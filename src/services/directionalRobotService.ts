@@ -410,7 +410,7 @@ export class DirectionalRobot {
   public readonly strategyFamily: StrategyFamily;
   public readonly strategyName: string;
   public readonly role: RobotRole;
-  public readonly asset: AssetSpec;
+  public asset: AssetSpec;
   private readonly _customCommentPrefix?: string;
   private _config: AutomationConfig;
 
@@ -581,6 +581,11 @@ export class DirectionalRobot {
 
   public setExecutionMode(mode: 'PAPER' | 'LIVE'): void {
     this._executionMode = mode;
+    this.saveState();
+  }
+
+  public setAsset(asset: AssetSpec): void {
+    this.asset = asset;
     this.saveState();
   }
 

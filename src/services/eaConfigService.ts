@@ -592,6 +592,11 @@ export class EaConfigService {
     const assetId: AssetId = assetKey === 'BIT' ? 'BTCBR' : assetKey;
     const spec = ASSETS[assetId] ?? ASSETS.WIN;
     const td = spec.tradeDefaults;
+
+    // Calibração ótima por ativo (comprovada na fita real)
+    const isWdo = assetKey === 'WDO';
+    const isBit = assetKey === 'BIT';
+
     return {
       ...DEFAULT_EA_CONFIG,
       assetId,
@@ -602,9 +607,24 @@ export class EaConfigService {
       partialPoints: td.partialPoints,
       breakevenOffsetPoints: td.breakevenOffsetPoints,
       trailingDistancePoints: td.trailingDistancePoints,
-      minDeltaThreshold: td.minDeltaThreshold,
+      minDeltaThreshold: isWdo ? 15 : isBit ? 50 : 300,
       contracts: td.contracts,
       profileName: `${spec.label} Padrão`,
+      // Filtros específicos por ativo:
+      flowTrendFilterEnabled: true,
+      flowTrendLookback: 20,
+      antiClimaxFilterEnabled: true,
+      antiClimaxMinScore: 4,
+      antiClimaxMaxScore: 6,
+      consolidationFilterEnabled: true,
+      consolidationLookbackBoxes: 10,
+      consolidationErMax: isWdo ? 0.25 : 0.35,
+      exhaustionFilterEnabled: true,
+      exhaustionDeltaRatio: 0.7,
+      adaptiveThresholdEnabled: true,
+      adaptiveThresholdPercentile: isWdo ? 0.65 : 0.70,
+      adaptiveFloorMultiple: isWdo ? 1.2 : 1.6,
+      flowDivergenceMin: isWdo ? 0.35 : 0.50,
       lastSavedTimestamp: Date.now(),
     };
   }

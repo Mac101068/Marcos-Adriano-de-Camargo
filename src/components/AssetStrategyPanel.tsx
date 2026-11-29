@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AssetKey } from '../types/trading';
 import { AssetStrategyState, StrategyCustomParams, StrategyExecutionMode } from '../types/assetStrategies';
+import type { AssetId } from '../assets/assetRegistry';
 import {
   Play,
   Square,
@@ -22,6 +23,19 @@ import {
   Cpu,
 } from 'lucide-react';
 
+interface AssetTabConfig {
+  key: AssetKey;
+  id: AssetId;
+  label: string;
+  defaultR: string;
+}
+
+const ASSET_TABS: AssetTabConfig[] = [
+  { key: 'WIN', id: 'WIN', label: 'WIN (Índice)', defaultR: '10R' },
+  { key: 'WDO', id: 'WDO', label: 'WDO (Dólar)', defaultR: '2.5R' },
+  { key: 'BIT', id: 'BTCBR', label: 'BIT (Bitcoin)', defaultR: '100R' },
+];
+
 interface AssetStrategyPanelProps {
   assetId: AssetKey;
   assetLabel: string;
@@ -38,6 +52,11 @@ interface AssetStrategyPanelProps {
   onCloseStrategyPositions?: (strategyId: string, magic: number) => void;
   onCloseAllStrategiesPositions?: () => void;
   onUpdateParams?: (strategyId: string, params: StrategyCustomParams) => void;
+  onOpenMasterSettings?: () => void;
+  /** Estado de estratégias de todos os ativos para alimentar as abas do gráfico */
+  allAssetStrategies?: Record<AssetKey, AssetStrategyState[]>;
+  /** Callback para alternar o gráfico entre WIN, WDO e BIT diretamente */
+  onSelectAsset?: (id: AssetId) => void;
 }
 
 export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
@@ -56,6 +75,9 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
   onCloseStrategyPositions,
   onCloseAllStrategiesPositions,
   onUpdateParams,
+  onOpenMasterSettings,
+  allAssetStrategies,
+  onSelectAsset,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -109,6 +131,74 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
 
   return (
     <div className="w-full bg-slate-950/95 border-b border-slate-800 px-3 py-2 transition-all select-none">
+      {/* ========================================================================= */}
+      {/* ABAS RÁPIDAS DE ATIVOS DO GRÁFICO (WIN / WDO / BIT)                       */}
+      {/* ========================================================================= */}
+      <div className="flex items-center justify-between gap-2 mb-2 pb-2 border-b border-slate-800/80">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1 shrink-0 mr-1">
+            <Layers className="w-3.5 h-3.5 text-indigo-400" />
+            <span className="hidden sm:inline">Abas do Gráfico:</span>
+          </span>
+
+          {ASSET_TABS.map((tab) => {
+            const isCur = assetId === tab.key;
+            const strats = allAssetStrategies?.[tab.key] || (isCur ? strategies : []);
+            const tabActiveCount = strats.filter((s) => s.isActive).length;
+            const tabPnl = strats.reduce((acc, s) => acc + (s.pnl || 0), 0);
+            const scale = isCur && currentScaleLabel ? currentScaleLabel : tab.defaultR;
+
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => onSelectAsset?.(tab.id)}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap shadow-xs ${
+                  isCur
+                    ? 'bg-indigo-600/35 text-white border border-indigo-500/80 shadow-md ring-1 ring-indigo-500/40'
+                    : 'bg-slate-900/90 text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 border border-slate-800'
+                }`}
+                title={`Alternar para gráfico de ${tab.label} (${scale})`}
+              >
+                {/* Indicador de robô ativo */}
+                <div className="flex items-center gap-1.5">
+                  {tabActiveCount > 0 ? (
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" title={`${tabActiveCount} EA(s) operando`} />
+                  ) : (
+                    <span className="w-2 h-2 rounded-full bg-slate-600" title="Nenhum EA ativo" />
+                  )}
+                  <span className={isCur ? 'text-indigo-200 font-extrabold' : 'text-slate-300'}>{tab.label}</span>
+                </div>
+
+                {/* Escala */}
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-950/90 text-sky-300 border border-slate-800 font-bold">
+                  {scale}
+                </span>
+
+                {/* PnL daquele ativo em tempo real */}
+                <span
+                  className={`text-[10px] font-mono font-bold ${
+                    tabPnl > 0
+                      ? 'text-emerald-400'
+                      : tabPnl < 0
+                      ? 'text-rose-400'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {tabPnl > 0 ? '+' : ''}R$ {tabPnl.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Status multi-ativo */}
+        <div className="hidden lg:flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+          <span>Multi-Ativo MT5 Pronto</span>
+        </div>
+      </div>
+
       {/* Barra de Título e Resumo Consolidado do Ativo */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -417,6 +507,18 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
                     <span>Zerar</span>
                   </button>
 
+                  {/* Se for o Robô Mãe (#102030), botão de acesso direto ao Painel Completo do Motor EA */}
+                  {strat.magic === 102030 && onOpenMasterSettings && (
+                    <button
+                      onClick={onOpenMasterSettings}
+                      className="flex items-center gap-1 px-2 py-1 rounded bg-indigo-950/80 hover:bg-indigo-900 text-indigo-300 border border-indigo-700/70 text-[10px] font-bold transition-all cursor-pointer shadow-xs"
+                      title="Abrir Painel Completo de Configuração do Motor EA do Robô Mãe (Filtros, Gatilhos, Horários e Memória)"
+                    >
+                      <Sliders className="w-3 h-3 text-indigo-400" />
+                      <span>Motor EA</span>
+                    </button>
+                  )}
+
                   {/* Engrenagem de Parâmetros de Configuração Completa */}
                   <button
                     onClick={() => openSettings(strat)}
@@ -467,6 +569,31 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
             </div>
 
             <div className="space-y-3.5 text-xs">
+              {/* Se for o Robô Mãe (#102030), atalho para os parâmetros do Motor e Filtros */}
+              {editingStrat.magic === 102030 && onOpenMasterSettings && (
+                <div className="bg-indigo-950/40 p-3 rounded-md border border-indigo-700/60 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] font-bold text-indigo-200 flex items-center gap-1.5">
+                      <Sliders className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Painel Master do Robô Mãe</span>
+                    </div>
+                    <p className="text-[9.5px] text-indigo-300/80 mt-0.5">
+                      Filtros de fluxo (Delta, ER, Anti-clímax), janela de horários, metas e gestão da memória operacional.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeSettings();
+                      onOpenMasterSettings();
+                    }}
+                    className="shrink-0 px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px] transition-colors cursor-pointer shadow-xs"
+                  >
+                    Abrir Painel Completo
+                  </button>
+                </div>
+              )}
+
               {/* 1. Tamanho do Bloco Renko (R) */}
               <div className="bg-slate-950/60 p-2.5 rounded border border-slate-800">
                 <div className="flex items-center justify-between mb-1">
