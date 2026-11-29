@@ -90,13 +90,14 @@ from bisect import bisect_left, bisect_right
 
 import threading
 
-MT5_LOCK = threading.Lock()
+MT5_LOCK = threading.RLock()
 
 LAST_BACKFILL_PAYLOAD = None
 
 LAST_BACKFILL_TIME = 0
 
 import websockets
+import websockets.exceptions
 
 try:
     from coletor_microestrutura import collector as micro_collector
@@ -4144,11 +4145,11 @@ async def send_mt5_equity_data(websocket, limit=1000, days=30):
 
             "positions": positions,
 
-            "dayStats": day_stats_pack["current"],
+            "dayStats": day_stats_pack.get("current", {}) if isinstance(day_stats_pack, dict) else {},
 
-            "dayStatsGlobal": day_stats_pack["global"],
+            "dayStatsGlobal": day_stats_pack.get("global", {}) if isinstance(day_stats_pack, dict) else {},
 
-            "dayStatsBySymbol": day_stats_pack["bySymbol"],
+            "dayStatsBySymbol": day_stats_pack.get("bySymbol", {}) if isinstance(day_stats_pack, dict) else {},
 
             "ordersBlocked": ordens_bloqueadas(),
 
@@ -4212,11 +4213,11 @@ async def send_account_info(websocket):
 
             "varalConfig": VARAL_CONFIG,
 
-            "dayStats": day_stats_pack["current"],
+            "dayStats": day_stats_pack.get("current", {}) if isinstance(day_stats_pack, dict) else {},
 
-            "dayStatsGlobal": day_stats_pack["global"],
+            "dayStatsGlobal": day_stats_pack.get("global", {}) if isinstance(day_stats_pack, dict) else {},
 
-            "dayStatsBySymbol": day_stats_pack["bySymbol"],
+            "dayStatsBySymbol": day_stats_pack.get("bySymbol", {}) if isinstance(day_stats_pack, dict) else {},
 
             "entryTriggerType": ENTRY_TRIGGER_TYPE,
 
@@ -4307,6 +4308,35 @@ async def send_today_session_backfill(websocket, target_symbol=None):
                 await send_json(websocket, cached["payload"])
                 print(f" 📊 Gráfico do dia ({sym}) enviado do cache anterior para {get_peer_ip(websocket)}", flush=True)
                 return
+
+            if REPLAY_DADOS_ENABLED:
+                try:
+                    p_hist = await asyncio.to_thread(replay.servir_histico, sym, 1)
+                    if p_hist and p_hist.get("lotes"):
+                        all_t = [t for lote in p_hist["lotes"] for t in lote]
+                        sub_t = all_t[-3200:] if len(all_t) > 3200 else all_t
+                        last_day_str = p_hist["dias"][-1] if p_hist.get("dias") else "HISTORICO_REAL"
+                        payload = {
+                            "type": "SESSION_BACKFILL",
+                            "symbol": sym,
+                            "data": {
+                                "ticks": sub_t,
+                                "bars": len(sub_t),
+                                "sessions": p_hist.get("dias", []),
+                                "date": last_day_str,
+                                "symbol": sym,
+                                "boxPoints": box_pts,
+                                "source": "TICKS_REAIS_DISK"
+                            }
+                        }
+                        LAST_BACKFILL_CACHE[sym] = {"payload": payload, "time": now}
+                        LAST_BACKFILL_CACHE[raw_sym] = {"payload": payload, "time": now}
+                        await send_json(websocket, payload)
+                        print(f" 📊 Gráfico ({sym} / {box_pts} pts) servido da FITA REAL EM DISCO ({len(sub_t)} ticks, dia {last_day_str}) para {get_peer_ip(websocket)}", flush=True)
+                        return
+                except Exception as _fb_err:
+                    print(f" ⚠️ [AVISO BACKFILL DISCO] Falha ao ler fita real: {_fb_err}", flush=True)
+
             print(f" ⚠️ [AVISO BACKFILL] MT5 não retornou rates M1 para {sym}", flush=True)
             return
 
@@ -5390,7 +5420,14 @@ async def handle_request_history(websocket, req_id, symbol, days, bucket_ms=None
 
             payload = await asyncio.to_thread(
 
-                replay.servir_histico, symbol, days, bucket_ms, desde, ate, MAX_TICKS_POR_PEDIDO, target_date
+                replay.servir_histico,
+                symbol,
+                days,
+                bucket_ms,
+                desde,
+                ate,
+                replay.MAX_TICKS_POR_PEDIDO,
+                target_date,
 
             )
 
@@ -5908,11 +5945,11 @@ async def mt5_equity_broadcaster_loop():
 
                     "deals": deals,
 
-                    "dayStats": day_stats_pack["current"],
+                    "dayStats": day_stats_pack.get("current", {}),
 
-                    "dayStatsGlobal": day_stats_pack["global"],
+                    "dayStatsGlobal": day_stats_pack.get("global", {}),
 
-                    "dayStatsBySymbol": day_stats_pack["bySymbol"],
+                    "dayStatsBySymbol": day_stats_pack.get("bySymbol", {}),
 
                     "ordersBlocked": ordens_bloqueadas(),
 
