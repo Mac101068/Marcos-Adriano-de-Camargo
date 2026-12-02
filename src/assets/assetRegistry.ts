@@ -118,7 +118,7 @@ export const ASSETS: Record<AssetId, AssetSpec> = {
     // (128.500) era de um pregão já distante e deixava o sintético e o sanitizador defasados.
     basePrice: 171500,
     staleTolerancePct: 0.05,
-    renkoDefaults: [25, 50, 100],
+    renkoDefaults: [50, 75, 100, 125],
     session: {
       open: '08:55',
       close: '17:45',
@@ -127,12 +127,12 @@ export const ASSETS: Record<AssetId, AssetSpec> = {
       settlementWindowMinutes: 30,
     },
     tradeDefaults: {
-      boxPoints: 50,
-      stopLossPoints: 50,
-      takeProfitPoints: 100,
-      partialPoints: 50,
+      boxPoints: 75,
+      stopLossPoints: 115,
+      takeProfitPoints: 225,
+      partialPoints: 75,
       breakevenOffsetPoints: 5,
-      trailingDistancePoints: 50,
+      trailingDistancePoints: 75,
       minDeltaThreshold: 300,
       contracts: 1,
       rangePoints: 100,

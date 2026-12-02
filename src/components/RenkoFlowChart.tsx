@@ -347,6 +347,37 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const mousePosRef = useRef<{ x: number; y: number } | null>(null);
+  const overlayRafRef = useRef<number | null>(null);
+  const lastHoveredBoxRef = useRef<RenkoBox | null>(null);
+  const overlayStateRef = useRef<{
+    width: number;
+    height: number;
+    dpr: number;
+    isMobile: boolean;
+    plotRight: number;
+    lineRight: number;
+    chartWidth: number;
+    rightAxisWidth: number;
+    pricePaneHeight: number;
+    flowPaneHeight: number;
+    showFlowPane: boolean;
+    flowViewMode: FlowViewModeKey;
+    haSplitHist: boolean;
+    histDividerY: number;
+    boxWidth: number;
+    chartSeries: ChartSeries;
+    yToPrice: (y: number) => number;
+    priceToY: (p: number) => number;
+    cycleCenterY: number;
+    cycleUsableH: number;
+    effectiveMinFlowHa: number;
+    effectiveHaRange: number;
+    deltaToY: (d: number) => number;
+    effectiveMaxAbsDelta: number;
+    asset: AssetSpec;
+  } | null>(null);
 
   // =========================================================================
   // FERRAMENTAS DE DESENHO: estado da barra, desenhos persistidos e layout
@@ -398,6 +429,11 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
         canvasMetricsRef.current = { w, h, dpr };
         canvas.width = w * dpr;
         canvas.height = h * dpr;
+        const overlay = overlayCanvasRef.current;
+        if (overlay) {
+          overlay.width = w * dpr;
+          overlay.height = h * dpr;
+        }
         setCanvasSize({ w, h });
       }
     };
@@ -560,8 +596,8 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
     return 'cycles'; // Padrão: Oscilador Quantitativo de Ciclos de Fluxo
   });
 
-  // Estados de interação e arrasto
-  const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
+  // Estados de interação e arrasto (mousePos fica em ref + overlay canvas para 60fps sem re-render React)
+  const [hoverZone, setHoverZone] = useState<'chart' | 'divider' | 'y_axis' | 'x_axis'>('chart');
   const [hoveredBox, setHoveredBox] = useState<RenkoBox | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [dragMode, setDragMode] = useState<'CHART' | 'Y_AXIS' | 'X_AXIS' | 'FLOW_AXIS' | 'DIVIDER' | 'HA_HIST_DIVIDER' | null>(null);
@@ -828,6 +864,245 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
   const flowCycleSummary = useMemo(() => getFlowCycleSummary(flowCyclePoints), [flowCyclePoints]);
 
   // =========================================================================
+  // CAMADA OVERLAY (60fps via rAF): Crosshair, selos Y/X, highlight de box e divisores
+  // Redesenha apenas esta camada leve ao mover o mouse, sem refazer os tijolos nem React.
+  // =========================================================================
+  const drawOverlay = useCallback(() => {
+    const overlay = overlayCanvasRef.current;
+    const st = overlayStateRef.current;
+    if (!overlay || !st) return;
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+
+    const {
+      width,
+      height,
+      dpr,
+      isMobile,
+      plotRight,
+      lineRight,
+      chartWidth,
+      rightAxisWidth,
+      pricePaneHeight,
+      flowPaneHeight,
+      showFlowPane,
+      flowViewMode,
+      haSplitHist,
+      histDividerY,
+      boxWidth,
+      chartSeries,
+      yToPrice,
+      priceToY,
+      cycleCenterY,
+      cycleUsableH,
+      effectiveMinFlowHa,
+      effectiveHaRange,
+      deltaToY,
+      effectiveMaxAbsDelta,
+      asset: stAsset,
+    } = st;
+
+    if (overlay.width !== Math.round(width * dpr) || overlay.height !== Math.round(height * dpr)) {
+      overlay.width = Math.round(width * dpr);
+      overlay.height = Math.round(height * dpr);
+    }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const mp = mousePosRef.current;
+    if (!mp) return;
+
+    const crisp = (v: number) => Math.floor(v) + 0.5;
+
+    // 1. Highlight suave nos divisores arrastáveis ao passar o mouse perto
+    if (showFlowPane && flowPaneHeight > 0 && Math.abs(mp.y - pricePaneHeight) <= 7 && mp.x < plotRight) {
+      const dy = crisp(pricePaneHeight);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.72)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, dy);
+      ctx.lineTo(width, dy);
+      ctx.stroke();
+
+      const handleW = isMobile ? 38 : 54;
+      const handleH = 5;
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.roundRect(lineRight / 2 - handleW / 2, pricePaneHeight - handleH / 2, handleW, handleH, 2.5);
+      ctx.fill();
+    }
+
+    if (haSplitHist && Math.abs(mp.y - histDividerY) <= 7 && mp.x < lineRight) {
+      const hy = crisp(histDividerY);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.72)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, hy);
+      ctx.lineTo(lineRight, hy);
+      ctx.stroke();
+    }
+
+    // 2. Crosshair nítido + destaque do tijolo sob o cursor + selos nas réguas Y e X
+    if (mp.x < plotRight && boxPositionsRef.current.length > 0) {
+      const positions = boxPositionsRef.current;
+      let hoverItem = positions[0];
+      let bestDist = Math.abs(hoverItem.x - mp.x);
+      for (let i = 1; i < positions.length; i++) {
+        const d = Math.abs(positions[i].x - mp.x);
+        if (d < bestDist) {
+          bestDist = d;
+          hoverItem = positions[i];
+        }
+      }
+
+      if (hoverItem) {
+        const cx = crisp(hoverItem.x);
+        const cy = crisp(mp.y);
+
+        // Destaque sutil no tijolo sob o cursor (painel de preço)
+        if (bestDist <= Math.max(22, boxWidth) && mp.y <= pricePaneHeight) {
+          const hb = hoverItem.box;
+          const openY = priceToY(hb.open);
+          const closeY = priceToY(hb.close);
+          const highY = priceToY(hb.high);
+          const lowY = priceToY(hb.low);
+          const bxTop = chartSeries === 'range' ? Math.min(highY, lowY) : Math.min(openY, closeY);
+          const bxH = chartSeries === 'range'
+            ? Math.max(3, Math.abs(lowY - highY))
+            : Math.max(3, Math.abs(closeY - openY));
+          if (bxTop + bxH > 0 && bxTop < pricePaneHeight - 2) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, 0, Math.max(0, lineRight), Math.max(1, pricePaneHeight - 1));
+            ctx.clip();
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(
+              Math.round(hoverItem.x - boxWidth / 2) - 0.5,
+              Math.round(bxTop) - 0.5,
+              Math.max(3, Math.round(boxWidth)) + 1,
+              Math.round(bxH) + 1
+            );
+            ctx.restore();
+          }
+        }
+
+        // Linhas da mira (vertical ancorada no tijolo + horizontal no cursor)
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, height);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, cy);
+        ctx.lineTo(lineRight, cy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Selo de horário na régua X (colado no pé do painel de preço, estilo TradingView)
+        const boxTs = hoverItem.box.timeEnd || hoverItem.box.timeStart;
+        if (boxTs && !isMobile) {
+          const tStr = new Date(boxTs).toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
+          ctx.font = 'bold 9px "JetBrains Mono", monospace';
+          const tw = ctx.measureText(tStr).width + 12;
+          const pillX = Math.max(4, Math.min(lineRight - tw - 4, hoverItem.x - tw / 2));
+          const pillY = pricePaneHeight - TIME_AXIS_BAND_H + 3;
+          ctx.fillStyle = '#1e293b';
+          ctx.strokeStyle = '#64748b';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(pillX, pillY, tw, 16, 3);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'center';
+          ctx.fillText(tStr, pillX + tw / 2, pillY + 11.5);
+        }
+
+        // Selo flutuante na régua lateral (preço ou fluxo)
+        if (mp.y <= pricePaneHeight) {
+          const hoveredPrice = snapToTick(yToPrice(mp.y), stAsset);
+          ctx.fillStyle = '#1e293b';
+          ctx.strokeStyle = '#64748b';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(chartWidth + 1, Math.round(mp.y) - 9, rightAxisWidth - 2, 18, 3);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = isMobile ? 'bold 8.5px "JetBrains Mono", monospace' : 'bold 9.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            formatPrice(hoveredPrice, stAsset),
+            chartWidth + rightAxisWidth / 2,
+            Math.round(mp.y) + 3.5
+          );
+        } else {
+          ctx.fillStyle = '#1e293b';
+          ctx.strokeStyle = '#64748b';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(chartWidth + 1, Math.round(mp.y) - 9, rightAxisWidth - 2, 18, 3);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = isMobile ? 'bold 7.5px "JetBrains Mono", monospace' : 'bold 8.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+
+          if (flowViewMode === 'cycles') {
+            const hoveredVal = Math.round(-((mp.y - cycleCenterY) / cycleUsableH) * 100);
+            const clampedVal = Math.max(-100, Math.min(100, hoveredVal));
+            const sign = clampedVal > 0 ? '+' : '';
+            ctx.fillText(`${sign}${clampedVal}%`, chartWidth + rightAxisWidth / 2, Math.round(mp.y) + 3.5);
+          } else if (flowViewMode === 'heikin_ashi' || flowViewMode === 'hybrid') {
+            const pct = (height - 14 - mp.y) / (flowPaneHeight - 28);
+            const hoveredFlow = Math.round(effectiveMinFlowHa + pct * effectiveHaRange);
+            const sign = hoveredFlow > 0 ? '+' : '';
+            const txt =
+              Math.abs(hoveredFlow) >= 1000
+                ? `${sign}${(hoveredFlow / 1000).toFixed(1)}k`
+                : `${sign}${hoveredFlow}`;
+            ctx.fillText(txt, chartWidth + rightAxisWidth / 2, Math.round(mp.y) + 3.5);
+          } else {
+            const centerY = deltaToY(0);
+            const usableH = (flowPaneHeight - 28) / 2;
+            const hoveredDelta = Math.round(-((mp.y - centerY) / usableH) * effectiveMaxAbsDelta);
+            ctx.fillText(
+              `${hoveredDelta > 0 ? '+' : ''}${hoveredDelta}Δ`,
+              chartWidth + rightAxisWidth / 2,
+              Math.round(mp.y) + 3.5
+            );
+          }
+        }
+      }
+    }
+  }, []);
+
+  const scheduleOverlayDraw = useCallback(() => {
+    if (overlayRafRef.current !== null) return;
+    overlayRafRef.current = window.requestAnimationFrame(() => {
+      overlayRafRef.current = null;
+      drawOverlay();
+    });
+  }, [drawOverlay]);
+
+  useEffect(() => {
+    return () => {
+      if (overlayRafRef.current !== null) {
+        window.cancelAnimationFrame(overlayRafRef.current);
+      }
+    };
+  }, []);
+
+  // =========================================================================
   // RENDERIZAÇÃO DO CANVAS: RENKO (escala da config) & FLUXO HEIKIN-ASHI
   // =========================================================================
   useEffect(() => {
@@ -835,6 +1110,7 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    const crisp = (v: number) => Math.floor(v) + 0.5;
 
     // Resolução DPI com preservação de textura da GPU (só realoca buffer se dimensões mudarem)
     const rect = canvas.getBoundingClientRect();
@@ -892,8 +1168,8 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       rootStyle.setProperty('--fluxo-divider-y', `${dividerViewportY}px`);
     }
 
-    // Fundo escuro profissional
-    ctx.fillStyle = '#09090b';
+    // Fundo preto clássico limpo (estilo Profit / FluxoReal)
+    ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, width, height);
 
     // =========================================================================
@@ -942,15 +1218,14 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
 
     // Divisor interativo de painel (arrastável) — desenhado apenas se a subjanela estiver visível
     if (showFlowPane && flowPaneHeight > 0) {
-      const mainDividerActive =
-        dragMode === 'DIVIDER' ||
-        (mousePos !== null && Math.abs(mousePos.y - pricePaneHeight) <= 7 && mousePos.x < plotRight);
+      const mainDividerActive = dragMode === 'DIVIDER';
+      const divY = crisp(pricePaneHeight);
 
-      ctx.strokeStyle = mainDividerActive ? 'rgba(52, 211, 153, 0.65)' : '#27272a';
+      ctx.strokeStyle = mainDividerActive ? 'rgba(52, 211, 153, 0.72)' : '#232a38';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, pricePaneHeight);
-      ctx.lineTo(width, pricePaneHeight);
+      ctx.moveTo(0, divY);
+      ctx.lineTo(width, divY);
       ctx.stroke();
 
       // Marcador central no divisor indicando que é redimensionável por arrasto
@@ -958,16 +1233,16 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       const handleH = mainDividerActive ? 5 : 4;
       const handleX = lineRight / 2 - handleW / 2;
       const handleY = pricePaneHeight - handleH / 2;
-      ctx.fillStyle = mainDividerActive ? '#10b981' : '#27272a';
+      ctx.fillStyle = mainDividerActive ? '#10b981' : '#1e2533';
       ctx.beginPath();
       ctx.roundRect(handleX, handleY, handleW, handleH, 2.5);
       ctx.fill();
-      ctx.strokeStyle = mainDividerActive ? 'rgba(16, 185, 129, 0.8)' : '#52525b';
+      ctx.strokeStyle = mainDividerActive ? 'rgba(16, 185, 129, 0.8)' : '#3b465c';
       ctx.lineWidth = 1;
       ctx.stroke();
 
       // 3 pontos no puxador
-      ctx.fillStyle = mainDividerActive ? '#ecfdf5' : '#a1a1aa';
+      ctx.fillStyle = mainDividerActive ? '#ecfdf5' : '#94a3b8';
       for (let d = -1; d <= 1; d++) {
         ctx.beginPath();
         ctx.arc(lineRight / 2 + d * (isMobile ? 7 : 10), pricePaneHeight, 1.1, 0, Math.PI * 2);
@@ -1013,11 +1288,11 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
     // então a boleta aberta fica sentada nessa faixa (encostada na grade) em vez de cobrir tijolos.
     // O traço de separação é a borda esquerda do desenho; o da régua só aparece sem vão (senão
     // ficaria uma linha dupla atrás da caixa).
-    ctx.fillStyle = '#121215';
+    ctx.fillStyle = '#070709';
     ctx.fillRect(plotRight, 0, width - plotRight, height);
-    ctx.strokeStyle = '#27272a';
+    ctx.strokeStyle = '#1f1f24';
     ctx.lineWidth = 1;
-    const axisBorderX = boletaReserve > 0 ? plotRight : chartWidth;
+    const axisBorderX = crisp(boletaReserve > 0 ? plotRight : chartWidth);
     ctx.beginPath();
     ctx.moveTo(axisBorderX, 0);
     ctx.lineTo(axisBorderX, height);
@@ -1472,9 +1747,9 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       gridStep = candidates.find((c) => c >= rawStep) ?? (Math.ceil(rawStep / 1000) * 1000);
     }
 
-    ctx.strokeStyle = '#18181b';
+    ctx.strokeStyle = '#141418';
     ctx.lineWidth = 1;
-    ctx.fillStyle = '#71717a';
+    ctx.fillStyle = '#8b949e';
     ctx.font = isMobile ? '8.5px "JetBrains Mono", monospace' : '10px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
 
@@ -1483,11 +1758,29 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       const snappedP = snapToTick(p, asset);
       const y = priceToY(snappedP);
       if (y >= 10 && y <= pricePaneHeight - 10) {
+        const cy = crisp(y);
         ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(lineRight, y);
+        ctx.moveTo(0, cy);
+        ctx.lineTo(lineRight, cy);
         ctx.stroke();
-        ctx.fillText(formatPrice(snappedP, asset), chartWidth + rightAxisWidth / 2, y + 3.5);
+        ctx.fillText(formatPrice(snappedP, asset), chartWidth + rightAxisWidth / 2, Math.round(y) + 3.5);
+      }
+    }
+
+    // Grade vertical clássica (desenhada ANTES dos tijolos para nunca cruzar por cima das barras)
+    const gridMinSpacing = isMobile ? 65 : 95;
+    let lastVGridX = -100;
+    ctx.strokeStyle = '#141418';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < displayedBoxes.length; i++) {
+      const vx = xs[i];
+      if (vx >= 20 && vx <= lineRight - 20 && vx - lastVGridX >= gridMinSpacing) {
+        const cx = crisp(vx);
+        ctx.beginPath();
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, pricePaneHeight - TIME_AXIS_BAND_H);
+        ctx.stroke();
+        lastVGridX = vx;
       }
     }
 
@@ -1743,15 +2036,13 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       // Divisor ARRASTÁVEL entre os candles Heikin-Ashi e o histograma de Delta,
       // repetindo o estilo do divisor principal (linha + alça central + 3 pontos).
       const histDividerY = haBandBottom + 6;
-      const histDividerActive =
-        dragMode === 'HA_HIST_DIVIDER' ||
-        (mousePos !== null && Math.abs(mousePos.y - histDividerY) <= 7 && mousePos.x < lineRight);
+      const histDividerActive = dragMode === 'HA_HIST_DIVIDER';
 
-      ctx.strokeStyle = histDividerActive ? 'rgba(52, 211, 153, 0.65)' : '#27272a';
+      ctx.strokeStyle = histDividerActive ? 'rgba(52, 211, 153, 0.72)' : '#232a38';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, histDividerY);
-      ctx.lineTo(lineRight, histDividerY);
+      ctx.moveTo(0, crisp(histDividerY));
+      ctx.lineTo(lineRight, crisp(histDividerY));
       ctx.stroke();
 
       const hHandleW = isMobile ? 34 : 48;
@@ -1942,126 +2233,161 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       ctx.rect(0, 0, Math.max(0, lineRight), Math.max(1, pricePaneHeight - 1));
       ctx.clip();
 
+      const bxLeft = Math.round(left);
+      const bxTop = Math.round(topY);
+      const bxW = Math.max(2, Math.round(boxWidth));
+      const bxH = Math.max(2, Math.round(boxH));
+      const wickX = crisp(centerX);
+      const CLASSIC_UP = '#22c55e';
+      const CLASSIC_UP_BORDER = '#16a34a';
+      const CLASSIC_DOWN = '#ef4444';
+      const CLASSIC_DOWN_BORDER = '#dc2626';
+
+      // PAVIO CLÁSSICO DE RENKO (fiel ao Profit/FluxoReal):
+      // No Renko, o pavio existe apenas do lado CONTRÁRIO ao fechamento (mostrando o recuo real antes
+      // de fechar o tijolo) e nunca passa do limite físico de reversão (< 2x box) nem fura o close.
+      let wickTopY = Math.min(highY, lowY, topY);
+      let wickBotY = Math.max(highY, lowY, topY + boxH);
+      if (chartSeries === 'renko') {
+        const bodyTop = Math.min(openY, closeY);
+        const bodyBot = Math.max(openY, closeY);
+        const maxWickPts = renkoBoxPoints * 1.95;
+        if (isUp) {
+          // Box de alta: pavio apenas para BAIXO da abertura (mínima do recuo limitada à física do Renko)
+          const clampedLow = Math.max(b.low ?? b.open, b.open - maxWickPts);
+          wickTopY = bodyTop;
+          wickBotY = Math.max(bodyBot, priceToY(clampedLow));
+        } else {
+          // Box de baixa: pavio apenas para CIMA da abertura (máxima do repique limitada à física do Renko)
+          const clampedHigh = Math.min(b.high ?? b.open, b.open + maxWickPts);
+          wickTopY = Math.min(bodyTop, priceToY(clampedHigh));
+          wickBotY = bodyBot;
+        }
+      }
+      const drawClassicWick = (color: string) => {
+        if (wickBotY - wickTopY > bxH + 1) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(wickX, Math.round(wickTopY));
+          ctx.lineTo(wickX, Math.round(wickBotY));
+          ctx.stroke();
+        }
+      };
+
       if (showRenkoGhost) {
         const targetClosePrice = isUp ? b.open + renkoBoxPoints : b.open - renkoBoxPoints;
         const targetCloseY = priceToY(targetClosePrice);
-        const ghostTopY = Math.min(openY, targetCloseY);
-        const ghostH = Math.max(3, Math.abs(targetCloseY - openY));
+        const ghostTopY = Math.round(Math.min(openY, targetCloseY));
+        const ghostH = Math.max(2, Math.round(Math.abs(targetCloseY - openY)));
 
-        ctx.fillStyle = isUp ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)';
-        ctx.strokeStyle = isUp ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)';
+        // Pavio ao vivo do box em formação
+        drawClassicWick(isUp ? CLASSIC_UP : CLASSIC_DOWN);
+
+        // Ghost retangular clássico do alvo de fechamento
+        ctx.fillStyle = isUp ? 'rgba(34, 197, 94, 0.10)' : 'rgba(239, 68, 68, 0.10)';
+        ctx.strokeStyle = isUp ? 'rgba(34, 197, 94, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+        ctx.lineWidth = 1;
         ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.roundRect(left, ghostTopY, boxWidth, ghostH, 1);
-        ctx.fill();
-        ctx.stroke();
+        ctx.fillRect(bxLeft, ghostTopY, bxW, ghostH);
+        ctx.strokeRect(bxLeft + 0.5, ghostTopY + 0.5, Math.max(1, bxW - 1), Math.max(1, ghostH - 1));
         ctx.setLineDash([]);
 
-        ctx.fillStyle = isUp ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)';
-        ctx.strokeStyle = isUp ? '#34d399' : '#f87171';
+        // Corpo retangular do progresso atual (sem arredondamento)
+        ctx.fillStyle = isUp ? 'rgba(34, 197, 94, 0.60)' : 'rgba(239, 68, 68, 0.60)';
+        ctx.strokeStyle = isUp ? CLASSIC_UP : CLASSIC_DOWN;
         ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(left, topY, boxWidth, boxH, 1);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = isUp ? '#34d399' : '#f87171';
-        ctx.beginPath();
-        ctx.arc(centerX, closeY, isMobile ? 2.5 : 3, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(bxLeft, bxTop, bxW, bxH);
+        ctx.strokeRect(bxLeft + 0.5, bxTop + 0.5, Math.max(1, bxW - 1), Math.max(1, bxH - 1));
 
         if (!isMobile) {
           const ptsRemaining = isUp ? targetClosePrice - currentPrice : currentPrice - targetClosePrice;
-          const ghostLabelY = Math.min(topY, ghostTopY);
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = '9px "JetBrains Mono", monospace';
+          const pctDone = Math.max(0, Math.min(100, Math.round(((renkoBoxPoints - Math.max(0, ptsRemaining)) / Math.max(1e-6, renkoBoxPoints)) * 100)));
+          const deltaVal = Math.round(b.delta || 0);
+          const deltaTxt = `${deltaVal > 0 ? '+' : ''}${deltaVal}Δ`;
+          const statusTxt = ptsRemaining > 0
+            ? `${formatPrice(ptsRemaining, asset)}p (${pctDone}%) · ${deltaTxt}`
+            : `fechando · ${deltaTxt}`;
+          const ghostLabelY = Math.min(bxTop, ghostTopY, wickTopY);
+          ctx.font = 'bold 9px "JetBrains Mono", monospace';
+          const pillW = ctx.measureText(statusTxt).width + 10;
+          const pillH = 15;
+          const pillX = Math.max(4, Math.min(lineRight - pillW - 4, centerX - pillW / 2));
+          const pillY = Math.max(4, ghostLabelY - pillH - 4);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
+          ctx.strokeStyle = isUp ? 'rgba(34, 197, 94, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
+          ctx.fillStyle = isUp ? CLASSIC_UP : CLASSIC_DOWN;
           ctx.textAlign = 'center';
-          ctx.fillText(`+${b.ticksCount}t`, centerX, ghostLabelY - 12);
-          ctx.fillStyle = isUp ? '#34d399' : '#f87171';
-          ctx.fillText(
-            `${ptsRemaining > 0 ? `faltam ${formatPrice(ptsRemaining, asset)}p` : 'fechando'}`,
-            centerX,
-            ghostLabelY - 3
-          );
+          ctx.fillText(statusTxt, pillX + pillW / 2, pillY + 10.5);
         }
       } else if (isForming && chartSeries === 'range') {
-        // BARRA DE RANGE EM FORMAÇÃO (GHOST DA ESCALA EXATA + PREENCHIMENTO ATIVO)
+        // BARRA DE RANGE EM FORMAÇÃO (retangular clássica + pavio)
         const baseLow = b.low ?? b.open ?? currentPrice;
         const baseHigh = b.high ?? b.open ?? currentPrice;
         const rangeCovered = Math.max(0, baseHigh - baseLow);
         const ptsRemaining = Math.max(0, rangePoints - rangeCovered);
-        const radius = boxWidth >= 6 ? 2 : 1;
 
         const ghostStartPrice = isUp ? baseLow : baseHigh;
         const ghostEndPrice = isUp ? baseLow + rangePoints : baseHigh - rangePoints;
         const ghostY1 = priceToY(ghostStartPrice);
         const ghostY2 = priceToY(ghostEndPrice);
-        const ghostTopY = Math.min(ghostY1, ghostY2);
-        const ghostH = Math.max(3, Math.abs(ghostY2 - ghostY1));
+        const ghostTopY = Math.round(Math.min(ghostY1, ghostY2));
+        const ghostH = Math.max(2, Math.round(Math.abs(ghostY2 - ghostY1)));
 
-        ctx.fillStyle = isUp ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)';
-        ctx.strokeStyle = isUp ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)';
+        drawClassicWick(isUp ? CLASSIC_UP : CLASSIC_DOWN);
+
+        ctx.fillStyle = isUp ? 'rgba(34, 197, 94, 0.10)' : 'rgba(239, 68, 68, 0.10)';
+        ctx.strokeStyle = isUp ? 'rgba(34, 197, 94, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+        ctx.lineWidth = 1;
         ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.roundRect(left, ghostTopY, boxWidth, ghostH, radius);
-        ctx.fill();
-        ctx.stroke();
+        ctx.fillRect(bxLeft, ghostTopY, bxW, ghostH);
+        ctx.strokeRect(bxLeft + 0.5, ghostTopY + 0.5, Math.max(1, bxW - 1), Math.max(1, ghostH - 1));
         ctx.setLineDash([]);
 
-        ctx.fillStyle = isUp ? 'rgba(16, 185, 129, 0.55)' : 'rgba(239, 68, 68, 0.55)';
-        ctx.strokeStyle = isUp ? '#34d399' : '#f87171';
+        ctx.fillStyle = isUp ? 'rgba(34, 197, 94, 0.60)' : 'rgba(239, 68, 68, 0.60)';
+        ctx.strokeStyle = isUp ? CLASSIC_UP : CLASSIC_DOWN;
         ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(left, topY, boxWidth, boxH, radius);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = isUp ? '#34d399' : '#f87171';
-        ctx.beginPath();
-        ctx.arc(centerX, closeY, isMobile ? 2.5 : 3, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(bxLeft, bxTop, bxW, bxH);
+        ctx.strokeRect(bxLeft + 0.5, bxTop + 0.5, Math.max(1, bxW - 1), Math.max(1, bxH - 1));
 
         if (!isMobile) {
-          const ghostLabelY = Math.min(topY, ghostTopY);
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = '9px "JetBrains Mono", monospace';
+          const deltaVal = Math.round(b.delta || 0);
+          const statusTxt = `${ptsRemaining > 0 ? `faltam ${formatPrice(ptsRemaining, asset)}p` : 'fechando'} · ${deltaVal > 0 ? '+' : ''}${deltaVal}Δ`;
+          const ghostLabelY = Math.min(bxTop, ghostTopY, wickTopY);
+          ctx.font = 'bold 9px "JetBrains Mono", monospace';
+          const pillW = ctx.measureText(statusTxt).width + 10;
+          const pillH = 15;
+          const pillX = Math.max(4, Math.min(lineRight - pillW - 4, centerX - pillW / 2));
+          const pillY = Math.max(4, ghostLabelY - pillH - 4);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
+          ctx.strokeStyle = isUp ? 'rgba(34, 197, 94, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
+          ctx.fillStyle = isUp ? CLASSIC_UP : CLASSIC_DOWN;
           ctx.textAlign = 'center';
-          ctx.fillText(`+${b.ticksCount || 0}t`, centerX, ghostLabelY - 12);
-          ctx.fillStyle = isUp ? '#34d399' : '#f87171';
-          ctx.fillText(
-            `${ptsRemaining > 0 ? `faltam ${formatPrice(ptsRemaining, asset)}p` : 'fechando'}`,
-            centerX,
-            ghostLabelY - 3
-          );
-        }
-      } else if (chartSeries === 'renko' || chartSeries === 'range') {
-        // TIJOLO RENKO E RANGE LIMPOS: bloco sólido, cantos discretos, borda fina e realce de 1px
-        const radius = boxWidth >= 6 ? 2 : 1;
-        ctx.fillStyle = isUp ? '#10b981' : '#ef4444';
-        ctx.beginPath();
-        ctx.roundRect(left, topY, boxWidth, boxH, radius);
-        ctx.fill();
-        ctx.strokeStyle = isUp ? 'rgba(4, 120, 87, 0.95)' : 'rgba(153, 27, 27, 0.95)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        if (boxWidth >= 4 && boxH >= 4) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
-          ctx.fillRect(left + 1, topY + 1, Math.max(1, boxWidth - 2), 1);
+          ctx.fillText(statusTxt, pillX + pillW / 2, pillY + 10.5);
         }
       } else {
-        ctx.fillStyle = isUp ? '#10b981' : '#ef4444';
-        ctx.strokeStyle = isUp ? '#059669' : '#dc2626';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(left, topY, boxWidth, boxH, 1);
-        ctx.fill();
-        ctx.stroke();
+        // TIJOLO CLÁSSICO RETANGULAR (verde e vermelho básicos + pavis reais em 1px)
+        const fillCol = isUp ? CLASSIC_UP : CLASSIC_DOWN;
+        const strokeCol = isUp ? CLASSIC_UP_BORDER : CLASSIC_DOWN_BORDER;
+        drawClassicWick(fillCol);
+        ctx.fillStyle = fillCol;
+        ctx.fillRect(bxLeft, bxTop, bxW, bxH);
+        if (bxW >= 4) {
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bxLeft + 0.5, bxTop + 0.5, Math.max(1, bxW - 1), Math.max(1, bxH - 1));
+        }
       }
 
-      // Âncoras das marcas de sinal: no Renko não há pavio, então a seta cola no corpo
-      // (open/close); em Range/Tempo continua na extremidade real do box.
-      const signalBottomY = chartSeries === 'renko' ? Math.max(openY, closeY) : lowY;
-      const signalTopY = chartSeries === 'renko' ? Math.min(openY, closeY) : highY;
+      // Âncoras das marcas de sinal: respeitam os pavis clampeados para não sobrepor o pavio do box
+      const signalBottomY = Math.max(openY, closeY, wickBotY);
+      const signalTopY = Math.min(openY, closeY, wickTopY);
 
       // Sinais de Entrada e Convergência no Gráfico de Preço (sem poluição visual repetitiva)
       // O dia de contexto (ontem, estático) nunca operou: suas marcas de compra/venda e
@@ -2429,15 +2755,21 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
 
     // =======================================================================
     // RÉGUA HORIZONTAL DE TEMPO (EIXO X) — dentro do painel de preço, colada
-    // acima do divisor arrastável. O indicador abaixo fica com a janela livre.
+    // acima do divisor arrastável. Inclui linhas verticais discretas na grade.
     // =======================================================================
     const timeAxisY = pricePaneHeight - TIME_AXIS_BASELINE;
-    ctx.fillStyle = '#52525b';
-    ctx.font = isMobile ? '8px "JetBrains Mono"' : '9px "JetBrains Mono"';
+    ctx.strokeStyle = '#18181c';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, crisp(pricePaneHeight - TIME_AXIS_BAND_H));
+    ctx.lineTo(lineRight, crisp(pricePaneHeight - TIME_AXIS_BAND_H));
+    ctx.stroke();
+    ctx.fillStyle = '#71717a';
+    ctx.font = isMobile ? '8px "JetBrains Mono", monospace' : '9px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
 
     let lastLabelX = -100;
-    const minLabelSpacing = isMobile ? 55 : 70;
+    const minLabelSpacing = isMobile ? 65 : 95;
     displayedBoxes.forEach((b, i) => {
       const x = xs[i];
       if (x >= 20 && x <= lineRight - 20 && x - lastLabelX >= minLabelSpacing) {
@@ -2661,26 +2993,34 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
     const effCurrentPrice = isCurrPriceSane ? currentPrice : referencePrice(asset);
     const currentPriceY = priceToY(effCurrentPrice);
     if (currentPriceY >= 0 && currentPriceY <= pricePaneHeight) {
-      ctx.strokeStyle = '#38bdf8';
+      const py = crisp(currentPriceY);
+      ctx.strokeStyle = '#3b82f6';
       ctx.lineWidth = 1;
-      ctx.setLineDash([3, 3]);
+      ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.moveTo(0, currentPriceY);
-      ctx.lineTo(lineRight, currentPriceY);
+      ctx.moveTo(0, py);
+      ctx.lineTo(lineRight, py);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.fillStyle = '#0284c7';
-      ctx.beginPath();
-      ctx.roundRect(chartWidth + 1, currentPriceY - 9, rightAxisWidth - 2, 18, 2);
-      ctx.fill();
+      // Selo retangular clássico do preço atual na régua Y
+      const badgeTop = Math.round(currentPriceY) - 9;
+      const badgeH = 18;
+      const badgeLeft = chartWidth + 1;
+      const badgeW = rightAxisWidth - 2;
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(badgeLeft, badgeTop, badgeW, badgeH);
+      ctx.strokeStyle = '#60a5fa';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(badgeLeft + 0.5, badgeTop + 0.5, badgeW - 1, badgeH - 1);
+
       ctx.fillStyle = '#ffffff';
-      ctx.font = isMobile ? 'bold 8.5px "JetBrains Mono", monospace' : 'bold 11px "JetBrains Mono", monospace';
+      ctx.font = isMobile ? 'bold 8.5px "JetBrains Mono", monospace' : 'bold 10.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText(
         formatPrice(effCurrentPrice, asset),
         chartWidth + rightAxisWidth / 2,
-        currentPriceY + 3.5
+        Math.round(currentPriceY) + 3.5
       );
       // O número do preço atual é o mais importante da régua: reserva a faixa dele para os valores
       // das ordens não subirem por cima (eles deslocam sozinhos, com fio-guia).
@@ -2858,81 +3198,35 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       });
     }
 
-    // =======================================================================
-    // CROSSHAIR INTERATIVO & LEITURA DIRETA DO PREÇO NO EIXO Y
-    // =======================================================================
-    if (mousePos && mousePos.x < plotRight) {
-      const hoverItem = boxPositions.reduce((prev, curr) => {
-        return Math.abs(curr.x - mousePos.x) < Math.abs(prev.x - mousePos.x) ? curr : prev;
-      }, boxPositions[0]);
-
-      if (hoverItem) {
-        ctx.strokeStyle = 'rgba(161, 161, 170, 0.35)';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(hoverItem.x, 0);
-        ctx.lineTo(hoverItem.x, height);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(0, mousePos.y);
-        ctx.lineTo(lineRight, mousePos.y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Badge de preço flutuante na régua do eixo Y
-        if (mousePos.y <= pricePaneHeight) {
-          const hoveredPrice = snapToTick(yToPrice(mousePos.y), asset);
-          ctx.fillStyle = '#27272a';
-          ctx.fillRect(chartWidth + 1, mousePos.y - 8, rightAxisWidth - 2, 16);
-          ctx.strokeStyle = '#71717a';
-          ctx.strokeRect(chartWidth + 1, mousePos.y - 8, rightAxisWidth - 2, 16);
-          ctx.fillStyle = '#fafafa';
-          ctx.font = isMobile ? 'bold 8.5px "JetBrains Mono"' : 'bold 9.5px "JetBrains Mono"';
-          ctx.textAlign = 'center';
-          ctx.fillText(
-            formatPrice(hoveredPrice, asset),
-            chartWidth + rightAxisWidth / 2,
-            mousePos.y + 3.5
-          );
-        } else {
-          // Leitura flutuante na régua lateral da Janela de Fluxo
-          ctx.fillStyle = '#27272a';
-          ctx.fillRect(chartWidth + 1, mousePos.y - 8, rightAxisWidth - 2, 16);
-          ctx.strokeStyle = '#71717a';
-          ctx.strokeRect(chartWidth + 1, mousePos.y - 8, rightAxisWidth - 2, 16);
-          ctx.fillStyle = '#fafafa';
-          ctx.font = isMobile ? 'bold 7.5px "JetBrains Mono"' : 'bold 8.5px "JetBrains Mono"';
-          ctx.textAlign = 'center';
-
-          if (flowViewMode === 'cycles') {
-            const hoveredVal = Math.round(-((mousePos.y - cycleCenterY) / cycleUsableH) * 100);
-            const clampedVal = Math.max(-100, Math.min(100, hoveredVal));
-            const sign = clampedVal > 0 ? '+' : '';
-            ctx.fillText(`${sign}${clampedVal}%`, chartWidth + rightAxisWidth / 2, mousePos.y + 3.5);
-          } else if (flowViewMode === 'heikin_ashi' || flowViewMode === 'hybrid') {
-            const pct = (height - 14 - mousePos.y) / (flowPaneHeight - 28);
-            const hoveredFlow = Math.round(effectiveMinFlowHa + pct * effectiveHaRange);
-            const sign = hoveredFlow > 0 ? '+' : '';
-            const txt =
-              Math.abs(hoveredFlow) >= 1000
-                ? `${sign}${(hoveredFlow / 1000).toFixed(1)}k`
-                : `${sign}${hoveredFlow}`;
-            ctx.fillText(txt, chartWidth + rightAxisWidth / 2, mousePos.y + 3.5);
-          } else {
-            const centerY = deltaToY(0);
-            const usableH = (flowPaneHeight - 28) / 2;
-            const hoveredDelta = Math.round(-((mousePos.y - centerY) / usableH) * effectiveMaxAbsDelta);
-            ctx.fillText(
-              `${hoveredDelta > 0 ? '+' : ''}${hoveredDelta}Δ`,
-              chartWidth + rightAxisWidth / 2,
-              mousePos.y + 3.5
-            );
-          }
-        }
-      }
-    }
+    // Publica métricas da cena atual para o canvas overlay (crosshair + selos 60fps sem re-render)
+    overlayStateRef.current = {
+      width,
+      height,
+      dpr,
+      isMobile,
+      plotRight,
+      lineRight,
+      chartWidth,
+      rightAxisWidth,
+      pricePaneHeight,
+      flowPaneHeight,
+      showFlowPane,
+      flowViewMode,
+      haSplitHist,
+      histDividerY: haBandBottom + 6,
+      boxWidth,
+      chartSeries,
+      yToPrice,
+      priceToY,
+      cycleCenterY,
+      cycleUsableH,
+      effectiveMinFlowHa,
+      effectiveHaRange,
+      deltaToY,
+      effectiveMaxAbsDelta,
+      asset,
+    };
+    drawOverlay();
   }, [
     allBoxes,
     currentPrice,
@@ -2946,7 +3240,7 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
     flowPanOffset,
     pricePanOffset,
     flowViewMode,
-    mousePos,
+    drawOverlay,
     minDeltaThreshold,
     openOrders,
     showOrderLines,
@@ -3163,17 +3457,33 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    setMousePos({ x, y });
+    mousePosRef.current = { x, y };
+    scheduleOverlayDraw();
+
+    // Atualiza zona de cursor apenas quando muda de área (evita re-render React por pixel)
+    const { chartW, plotW, pricePaneH, histDividerY } = getFlowDividerLayout(rect.width, rect.height);
+    let nextZone: 'chart' | 'divider' | 'y_axis' | 'x_axis' = 'chart';
+    if (
+      (showFlowPane && Math.abs(y - pricePaneH) <= 7 && x < plotW) ||
+      (flowViewMode === 'heikin_ashi' && Math.abs(y - histDividerY) <= 7 && x < plotW)
+    ) {
+      nextZone = 'divider';
+    } else if (x >= chartW) {
+      nextZone = 'y_axis';
+    } else if (y > pricePaneH - TIME_AXIS_BAND_H && y < pricePaneH && x < plotW) {
+      nextZone = 'x_axis';
+    }
+    setHoverZone((prev) => (prev === nextZone ? prev : nextZone));
 
     if (boxPositionsRef.current.length > 0) {
       const hoverItem = boxPositionsRef.current.reduce((prev, curr) => {
         return Math.abs(curr.x - x) < Math.abs(prev.x - x) ? curr : prev;
       }, boxPositionsRef.current[0]);
 
-      if (hoverItem && Math.abs(hoverItem.x - x) < 30) {
-        setHoveredBox(hoverItem.box);
-      } else {
-        setHoveredBox(null);
+      const nextBox = hoverItem && Math.abs(hoverItem.x - x) < 30 ? hoverItem.box : null;
+      if (nextBox !== lastHoveredBoxRef.current) {
+        lastHoveredBoxRef.current = nextBox;
+        setHoveredBox(nextBox);
       }
     }
 
@@ -3249,9 +3559,12 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
   };
 
   const handleMouseLeave = () => {
-    setMousePos(null);
+    mousePosRef.current = null;
+    scheduleOverlayDraw();
+    setHoverZone('chart');
     setIsDragging(false);
     setDragMode(null);
+    lastHoveredBoxRef.current = null;
     setHoveredBox(null);
   };
 
@@ -3364,7 +3677,8 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       const rect = e.currentTarget.getBoundingClientRect();
       const x = touch.clientX - rect.left;
       const y = touch.clientY - rect.top;
-      setMousePos({ x, y });
+      mousePosRef.current = { x, y };
+      scheduleOverlayDraw();
 
       // Dedo em cima de um dos divisores: arrasta o painel em vez de rolar o gráfico
       const lay = getFlowDividerLayout(rect.width, rect.height);
@@ -3440,7 +3754,8 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
           setHaHistSplit(Number(newSplit.toFixed(3)));
         }
         const rectT = e.currentTarget.getBoundingClientRect();
-        setMousePos({ x: touch.clientX - rectT.left, y: touch.clientY - rectT.top });
+        mousePosRef.current = { x: touch.clientX - rectT.left, y: touch.clientY - rectT.top };
+        scheduleOverlayDraw();
         return;
       }
 
@@ -3466,7 +3781,8 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
       const rect = e.currentTarget.getBoundingClientRect();
       const x = touch.clientX - rect.left;
       const y = touch.clientY - rect.top;
-      setMousePos({ x, y });
+      mousePosRef.current = { x, y };
+      scheduleOverlayDraw();
 
       if (boxPositionsRef.current.length > 0) {
         const hoverItem = boxPositionsRef.current.reduce((prev, curr) => {
@@ -3524,28 +3840,9 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
     if (dragMode === 'FLOW_AXIS' || dragMode === 'Y_AXIS') return 'cursor-ns-resize';
     if (dragMode === 'X_AXIS') return 'cursor-ew-resize';
     if (dragMode === 'CHART') return 'cursor-grabbing';
-    if (mousePos && canvasRef.current) {
-      const { chartW, plotW, pricePaneH, histDividerY } = getFlowDividerLayout(
-        canvasRef.current.clientWidth,
-        canvasRef.current.clientHeight
-      );
-
-      if (Math.abs(mousePos.y - pricePaneH) <= 7 && mousePos.x < plotW) {
-        return 'cursor-row-resize';
-      }
-      if (flowViewMode === 'heikin_ashi' && Math.abs(mousePos.y - histDividerY) <= 7 && mousePos.x < plotW) {
-        return 'cursor-row-resize';
-      }
-      if (mousePos.x >= chartW) return 'cursor-ns-resize';
-      // Faixa da régua de tempo (pé do painel de preço, acima do divisor): o eixo X arrastável
-      if (
-        mousePos.y > pricePaneH - TIME_AXIS_BAND_H &&
-        mousePos.y < pricePaneH &&
-        mousePos.x < plotW
-      ) {
-        return 'cursor-ew-resize';
-      }
-    }
+    if (hoverZone === 'divider') return 'cursor-row-resize';
+    if (hoverZone === 'y_axis') return 'cursor-ns-resize';
+    if (hoverZone === 'x_axis') return 'cursor-ew-resize';
     // Corpo do gráfico: mãozinha — ele é arrastável nas duas direções, sem tecla.
     return 'cursor-grab';
   };
@@ -4136,6 +4433,10 @@ export const RenkoFlowChart: React.FC<RenkoFlowChartProps> = ({
           onTouchMove={handleTouchMove}
           onTouchEnd={handleMouseUp}
           className={`absolute inset-0 w-full h-full ${getCursorClass()} touch-none`}
+        />
+        <canvas
+          ref={overlayCanvasRef}
+          className="pointer-events-none absolute inset-0 w-full h-full"
         />
 
         {/* ========================================================================= */}

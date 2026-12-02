@@ -43,7 +43,7 @@ export const DEFAULT_EA_CONFIG: AutomationConfig = {
   // VIGENTE (o papel do pregão de hoje na corretora) — a série contínua ficou para os testes.
   assetId: DEFAULT_ASSET_ID,
   symbol: chartSymbolFor(ASSETS[DEFAULT_ASSET_ID]),
-  boxPoints: 50, // 10R no Mini-Índice
+  boxPoints: 75, // 15R no Mini-Índice (validado IS+OOS na fita real WINZ26)
   contracts: 1, // 1 contrato padrão na Ordem Mãe
   minDeltaThreshold: 300, // Δ físico calibrado para WINZ26: piso de 300 contratos para filtrar ruído de micro-boxes
   adaptiveThresholdEnabled: true, // LIGADO por padrão: o corte é AUTO-CALIBRADO pelo próprio pregão (percentil P70 + piso 1,6× a média do dia; zero valor físico). Base real WINZ26 (11 pregões): PF 3,71→4,17 e R$/trade 15,9→21,4 mantendo os 11 pregões positivos — sobe a qualidade por trade (expectancy), o que tira um EA do empate
@@ -64,10 +64,10 @@ export const DEFAULT_EA_CONFIG: AutomationConfig = {
   antiClimaxMaxScore: 6,
   requireCvdNewExtreme: false,
   confirmationMode: 'BOX_CLOSE',
-  stopLossPoints: 0, // Sem Stop Loss fixo (zeragem pela virada do fluxo)
-  takeProfitPoints: 0, // Sem TP fixo na mãe (surfe contínuo)
+  stopLossPoints: 115, // 1,5x box 15R (validado IS+OOS na fita real WINZ26)
+  takeProfitPoints: 225, // 3,0x box 15R (validado IS+OOS na fita real WINZ26)
   enablePartialExit: false, // Desabilitado na pirâmide
-  partialPoints: 50,
+  partialPoints: 75,
   partialContracts: 1,
   moveStopToBreakevenOnPartial: false,
   breakevenOffsetPoints: 5,
@@ -116,15 +116,15 @@ export const DEFAULT_EA_CONFIG: AutomationConfig = {
   tradingStopEntriesTime: '17:30',
   tradingCloseAllTime: '17:30',
   strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
-  pyramidTpPoints: 50, // TP de 50 pontos para as ordens da pirâmide
-  pyramidSlPoints: 0, // Sem stop fixo na pirâmide por padrão (saída por inversão)
+  pyramidTpPoints: 75, // TP de 75 pontos para as ordens da pirâmide (15R)
+  pyramidSlPoints: 115, // SL alinhado ao 15R
   pyramidContracts: 1, // 1 contrato por pirâmide
-  pyramidEntryType: 'BOX_50_LIMIT', // Entrada limitada a 50% do box (reteste comprovado em 22 pregões)
-  moveMainToBreakevenOnPyramidTp: true, // Mãe protegida no breakeven a cada TP de pirâmide (bench A/B: triplica a mesa cortando a devolução da virada)
+  pyramidEntryType: 'BOX_50_LIMIT', // Entrada limitada a 50% do box (validado IS+OOS em WINZ26)
+  moveMainToBreakevenOnPyramidTp: true, // Mãe protegida no breakeven a cada TP de pirâmide
   holdMainUntilFlip: true,
   closeAllOnFlowFlip: true,
   flipConfirmBoxes: 1, // 1 = vira no 1º sinal contrário (regra histórica); N>1 exige confirmação (bench do Laboratório)
-  noFixedStopLoss: true,
+  noFixedStopLoss: false,
   shadowRobot: { ...DEFAULT_SHADOW_ROBOT },
   profileName: 'Pirâmide & Confluência',
   // Fase A: preenchido no boot por ensureActiveStrategy; aqui é só o estado "ainda sem vínculo".
@@ -838,6 +838,7 @@ export class EaConfigService {
       action: 'SYNC_EA_CONFIG',
       assetKey: toAssetKey(config.assetId || config.symbol),
       symbol: config.symbol,
+      boxPoints: config.boxPoints,
       strategyMode: config.strategyMode,
       minDeltaThreshold: config.minDeltaThreshold,
       adaptiveThresholdEnabled: config.adaptiveThresholdEnabled,
@@ -863,6 +864,7 @@ export class EaConfigService {
       closeAllOnFlowFlip: config.closeAllOnFlowFlip,
       moveMainToBreakevenOnPyramidTp: config.moveMainToBreakevenOnPyramidTp,
       pyramidEntryType: config.pyramidEntryType,
+      pyramidEntryTypeMarketOnClose: config.pyramidEntryType === 'MARKET_ON_CLOSE',
       stopLossPoints: config.stopLossPoints,
       takeProfitPoints: config.takeProfitPoints,
       breakevenOffsetPoints: config.breakevenOffsetPoints,
