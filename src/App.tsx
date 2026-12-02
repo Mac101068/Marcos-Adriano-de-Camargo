@@ -992,6 +992,17 @@ export default function App() {
             }
           }
           syncDirectionalSnapshots();
+        } else if (s.magic === 207001 || s.magic === 207002 || s.magic === 207003) {
+          // Estratégia nativa na ponte Python (Absorção VWAP 15R): sincroniza liga/desliga via WebSocket
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            try {
+              wsRef.current.send(JSON.stringify({
+                action: 'TOGGLE_STRATEGY_MAGIC',
+                magic: s.magic,
+                enabled: nextActive,
+              }));
+            } catch { /* ignora erro de socket */ }
+          }
         }
         return { ...s, isActive: nextActive };
       });

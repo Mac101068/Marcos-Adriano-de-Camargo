@@ -31,7 +31,7 @@ interface AssetTabConfig {
 }
 
 const ASSET_TABS: AssetTabConfig[] = [
-  { key: 'WIN', id: 'WIN', label: 'WIN (Índice)', defaultR: '10R' },
+  { key: 'WIN', id: 'WIN', label: 'WIN (Índice)', defaultR: '15R' },
   { key: 'WDO', id: 'WDO', label: 'WDO (Dólar)', defaultR: '2.5R' },
   { key: 'BIT', id: 'BTCBR', label: 'BIT (Bitcoin)', defaultR: '100R' },
 ];

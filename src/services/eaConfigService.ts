@@ -134,6 +134,43 @@ export const DEFAULT_EA_CONFIG: AutomationConfig = {
 
 export const BUILT_IN_PRESETS: ConfigPreset[] = [
   {
+    id: 'preset-win-15r-validado',
+    name: 'WIN 15R Pullback 50% + Fluxo (Validado IS+OOS)',
+    badge: 'WIN 15R VALIDADO',
+    targetAsset: 'WIN',
+    description:
+      'Configuração validada em Walk-Forward (IS+OOS) nos pregões reais de WINZ26 com custos B3 e slippage: ' +
+      'Renko 15R (75 pts), entrada limitada a 50% do box (BOX_50_LIMIT), SL 115 pts / TP 225 pts, filtro de tendência de fluxo 20b ' +
+      'e StoplossGuard de 20 min após 2 stops seguidos.',
+    config: {
+      ...DEFAULT_EA_CONFIG,
+      profileName: 'WIN 15R Pullback 50% (Validado)',
+      assetId: 'WIN',
+      symbol: chartSymbolFor(ASSETS.WIN),
+      boxPoints: 75,
+      strategyMode: 'PYRAMID_FLOW_CONFLUENCE',
+      entryTriggerType: 'PULLBACK_ENTRY',
+      pyramidEntryType: 'BOX_50_LIMIT',
+      pullbackTarget: 'BOX_50_PCT',
+      pullbackMaxBoxesWait: 2,
+      contracts: 1,
+      pyramidContracts: 1,
+      stopLossPoints: 115,
+      takeProfitPoints: 225,
+      pyramidSlPoints: 115,
+      pyramidTpPoints: 75,
+      noFixedStopLoss: false,
+      flowTrendFilterEnabled: true,
+      flowTrendLookback: 20,
+      minDeltaThreshold: 300,
+      adaptiveThresholdEnabled: true,
+      adaptiveThresholdPercentile: 0.7,
+      adaptiveFloorMultiple: 1.6,
+      consolidationFilterEnabled: true,
+      exhaustionFilterEnabled: true,
+    },
+  },
+  {
     id: 'preset-janela-fluxo',
     name: 'Janela de Fluxo & Agressão',
     badge: 'JANELA DE FLUXO',
