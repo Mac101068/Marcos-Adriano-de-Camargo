@@ -41,6 +41,8 @@ import secrets
 
 import asyncio
 
+import contratos_b3
+
 
 # Diário de auditoria: grava tudo que o robô julgou e tudo que ele de FATO enviou à
 # corretora. O import é protegido porque a ponte precisa continuar operando mesmo se o
@@ -144,7 +146,7 @@ MAX_ALLOWED_SPREAD = {
 
 SUPPORTED_ASSETS = {
     "WIN": {
-        "symbol": "WINZ26",
+        "symbol": contratos_b3.calcular_contrato_vigente("WIN"),
         "continuous": "WIN$",
         "label": "Mini-Índice B3",
         "decimals": 0,
@@ -168,7 +170,7 @@ SUPPORTED_ASSETS = {
         "trailing_stop_enabled": True,
     },
     "WDO": {
-        "symbol": "WDOZ26",
+        "symbol": contratos_b3.calcular_contrato_vigente("WDO"),
         "continuous": "WDO$",
         "label": "Mini-Dólar B3",
         "decimals": 1,
@@ -192,7 +194,7 @@ SUPPORTED_ASSETS = {
         "trailing_stop_enabled": True,
     },
     "BTCBR": {
-        "symbol": "BITX26",
+        "symbol": contratos_b3.calcular_contrato_vigente("BIT"),
         "continuous": "BIT$",
         "label": "Bitcoin B3 (BTCBR / BIT)",
         "decimals": 0,
@@ -216,7 +218,7 @@ SUPPORTED_ASSETS = {
         "trailing_stop_enabled": True,
     },
     "BTC": {
-        "symbol": "BITX26",
+        "symbol": contratos_b3.calcular_contrato_vigente("BIT"),
         "continuous": "BIT$",
         "label": "Bitcoin B3 (BTCBR / BIT)",
         "decimals": 0,
@@ -481,7 +483,134 @@ VARAL_CONFIG = {
 }
 
 
-SYMBOL = "WINZ26"
+SYMBOL = SUPPORTED_ASSETS["WIN"]["symbol"]
+
+ACTIVE_CONTRACTS_META = {
+    fam: {
+        "family": fam,
+        "symbol": SUPPORTED_ASSETS["BTCBR" if fam == "BIT" else fam]["symbol"],
+        "expiration": (
+            contratos_b3.data_vencimento_contrato(
+                SUPPORTED_ASSETS["BTCBR" if fam == "BIT" else fam]["symbol"]
+            ).isoformat()
+            if contratos_b3.data_vencimento_contrato(
+                SUPPORTED_ASSETS["BTCBR" if fam == "BIT" else fam]["symbol"]
+            )
+            else None
+        ),
+        "source": "CALENDARIO_B3",
+    }
+    for fam in ("WIN", "WDO", "BIT")
+}
+_LAST_CONTRACTS_SYNC_DATE = None
+
+
+def get_active_contracts_payload():
+    win_s = SUPPORTED_ASSETS["WIN"]["symbol"]
+    wdo_s = SUPPORTED_ASSETS["WDO"]["symbol"]
+    bit_s = SUPPORTED_ASSETS["BTCBR"]["symbol"]
+    return {
+        "WIN": win_s,
+        "WDO": wdo_s,
+        "BIT": bit_s,
+        "BTCBR": bit_s,
+        "meta": dict(ACTIVE_CONTRACTS_META),
+    }
+
+
+def normalizar_simbolo_operavel(raw_sym: str):
+    """Traduz sigla de família ou contrato futuro B3 vencido para o contrato vigente atual.
+
+    Retorna (simbolo_resolvido, houve_rolagem, simbolo_original).
+    Séries contínuas (`WIN$N`, `WDO$`) e nomes fora do padrão futuro são devolvidos intactos.
+    """
+    orig = str(raw_sym or "").upper().strip()
+    if not orig:
+        return SYMBOL, False, orig
+    if "$" in orig:
+        return orig, False, orig
+    if orig in SUPPORTED_ASSETS:
+        return SUPPORTED_ASSETS[orig]["symbol"], orig != SUPPORTED_ASSETS[orig]["symbol"], orig
+    if orig == "BIT":
+        return SUPPORTED_ASSETS["BTCBR"]["symbol"], True, orig
+    if not contratos_b3.eh_contrato_futuro_b3(orig):
+        return orig, False, orig
+
+    fam = contratos_b3.normalizar_familia(orig)
+    vigente = SUPPORTED_ASSETS["BTCBR" if fam == "BIT" else fam]["symbol"]
+    if orig == vigente:
+        return orig, False, orig
+
+    vencido_cal = contratos_b3.contrato_esta_vencido(orig)
+    invalido_mt5 = False
+    try:
+        with MT5_LOCK:
+            s_info = mt5.symbol_info(orig)
+        if not s_info:
+            invalido_mt5 = True
+        else:
+            tmode = int(getattr(s_info, "trade_mode", 4) or 0)
+            exp_ts = int(getattr(s_info, "expiration_time", 0) or 0)
+            if tmode == 0 or (0 < exp_ts <= int(time.time())):
+                invalido_mt5 = True
+    except Exception:
+        pass
+
+    if vencido_cal or invalido_mt5:
+        return vigente, True, orig
+    return orig, False, orig
+
+
+def sincronizar_contratos_vigentes_mt5(reason: str = "boot"):
+    """Detecta os contratos vigentes reais no MT5 (com fallback no calendário B3) e atualiza o motor."""
+    global SYMBOL, STREAM_SYMBOLS, _LAST_CONTRACTS_SYNC_DATE
+    from datetime import date as _date
+
+    try:
+        with MT5_LOCK:
+            resolvidos = contratos_b3.resolver_todos_contratos_mt5(mt5)
+    except Exception:
+        resolvidos = contratos_b3.resolver_todos_contratos_mt5(None)
+
+    mudancas = []
+    for fam, info in resolvidos.items():
+        novo = info["symbol"]
+        ACTIVE_CONTRACTS_META[fam] = info
+        chaves = ("BTCBR", "BTC") if fam == "BIT" else (fam,)
+        antigo = SUPPORTED_ASSETS[chaves[0]]["symbol"]
+        for ch in chaves:
+            SUPPORTED_ASSETS[ch]["symbol"] = novo
+        if novo != antigo:
+            mudancas.append((fam, antigo, novo))
+        try:
+            with MT5_LOCK:
+                mt5.symbol_select(novo, True)
+        except Exception:
+            pass
+
+    novos_stream = [
+        SUPPORTED_ASSETS["WIN"]["symbol"],
+        SUPPORTED_ASSETS["WDO"]["symbol"],
+        SUPPORTED_ASSETS["BTCBR"]["symbol"],
+    ]
+    STREAM_SYMBOLS[:] = novos_stream
+    for s in novos_stream:
+        LAST_TICK_TIMES.setdefault(s, 0)
+        LAST_TICK_OCC.setdefault(s, None)
+        LAST_SENT_QUOTE.setdefault(s, 0.0)
+
+    novo_sym_atual, rolou_atual, ant_sym_atual = normalizar_simbolo_operavel(SYMBOL)
+    if rolou_atual:
+        SYMBOL = novo_sym_atual
+        print(f" 🔄 [ROLAGEM AUTOMÁTICA ({reason})] Ativo atual {ant_sym_atual} vencido → {SYMBOL}", flush=True)
+
+    _LAST_CONTRACTS_SYNC_DATE = _date.today()
+    resumo = ", ".join(
+        f"{fam}={ACTIVE_CONTRACTS_META[fam]['symbol']}({ACTIVE_CONTRACTS_META[fam]['source']})"
+        for fam in ("WIN", "WDO", "BIT")
+    )
+    print(f" 📅 [CONTRATOS VIGENTES ({reason})] {resumo}", flush=True)
+    return mudancas
 
 ASSET_LABEL = "Mini-Índice B3"
 
@@ -908,6 +1037,43 @@ def set_bridge_armed(armed: bool):
     for st in CLIENT_STATES.values():
         if isinstance(st, dict):
             st["armed"] = BRIDGE_ARMED
+
+
+def is_mt5_demo_account() -> tuple[bool, str]:
+    """Confirma se a conta MT5 ativa é DEMO. Sem confirmação explícita de DEMO, retorna False."""
+    try:
+        with MT5_LOCK:
+            acc = mt5.account_info()
+    except Exception as err:
+        return False, f"erro ao consultar conta MT5 ({err})"
+    if not acc:
+        return False, "nenhuma conta MT5 conectada"
+    trade_mode = getattr(acc, "trade_mode", None)
+    demo_const = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 0)
+    if not isinstance(demo_const, int):
+        demo_const = 0
+    server = str(getattr(acc, "server", "") or "")
+    login = getattr(acc, "login", 0)
+    if trade_mode == demo_const:
+        return True, f"conta DEMO {login} ({server})"
+    if trade_mode is None and "DEMO" in server.upper():
+        return True, f"conta DEMO {login} ({server})"
+    return False, f"conta {login} ({server}) não é DEMO (trade_mode={trade_mode})"
+
+
+def set_orders_blocked(blocked: bool) -> tuple[bool, str]:
+    """Liga ou desliga ORDERS_BLOCKED em runtime. Destravar só é permitido em conta DEMO."""
+    global ORDERS_BLOCKED, REPLAY_MODE
+    target = bool(blocked)
+    if target:
+        ORDERS_BLOCKED = True
+        return True, "TRAVA DE EXECUÇÃO ativada (ORDERS_BLOCKED=1): nenhuma ordem de entrada sai para o MT5."
+    eh_demo, detalhe = is_mt5_demo_account()
+    if not eh_demo:
+        return False, f"Destravamento pelo app recusado: permitido apenas em conta DEMO ({detalhe})."
+    ORDERS_BLOCKED = False
+    REPLAY_MODE = False
+    return True, f"TRAVA DE EXECUÇÃO desligada pelo operador ({detalhe}): entradas liberadas quando a ponte estiver armada."
 
 
 def set_replay_mode(enabled: bool):
@@ -4093,7 +4259,9 @@ def fetch_mt5_day_stats(symbol=None):
         "BTC": bit_stats,
         "BTCBR": bit_stats,
         "BIT$": bit_stats,
-        "BITX26": bit_stats,
+        SUPPORTED_ASSETS["WIN"]["symbol"]: _calc("WIN"),
+        SUPPORTED_ASSETS["WDO"]["symbol"]: _calc("WDO"),
+        SUPPORTED_ASSETS["BTCBR"]["symbol"]: bit_stats,
     }
 
     sym_key = _parse_sym_key(symbol)
@@ -4157,7 +4325,9 @@ async def send_mt5_equity_data(websocket, limit=1000, days=30):
 
             "travaAmbiente": ORDERS_BLOCKED,
 
-            "armed": client_state(websocket).get("armed", False)
+            "armed": client_state(websocket).get("armed", False),
+
+            "activeContracts": get_active_contracts_payload()
 
         }
 
@@ -4239,6 +4409,8 @@ async def send_account_info(websocket):
 
             "symbol": SYMBOL,
 
+            "activeContracts": get_active_contracts_payload(),
+
             "decimals": ASSET_DECIMALS,
 
             "pointValue": ASSET_POINT_VALUE,
@@ -4267,14 +4439,17 @@ async def send_today_session_backfill(websocket, target_symbol=None):
     termina e o outro começa — com só o pregão de hoje na tela o gap de abertura é invisível."""
     global LAST_BACKFILL_CACHE
     raw_sym = str(target_symbol or SYMBOL).upper().strip()
-    spec = get_asset_spec(raw_sym)
+    resolved_sym, rolou, _orig = normalizar_simbolo_operavel(raw_sym)
+    if rolou:
+        print(f" 🔄 [ROLAGEM AUTOMÁTICA] Backfill solicitado em {raw_sym} (vencido) → {resolved_sym}", flush=True)
+    spec = get_asset_spec(resolved_sym)
 
-    # Resolve o símbolo físico do MT5 (ex: "WDO" -> "WDOZ26")
-    sym = raw_sym
+    # Resolve o símbolo físico do MT5 (ex: "WDO" / "WDOZ26" -> "WDOF27")
+    sym = resolved_sym
     with MT5_LOCK:
         s_info = mt5.symbol_info(sym)
         if not s_info:
-            sym = spec.get("symbol", raw_sym)
+            sym = spec.get("symbol", resolved_sym)
             mt5.symbol_select(sym, True)
         else:
             mt5.symbol_select(sym, True)
@@ -4517,7 +4692,9 @@ async def ws_handler(websocket):
 
                         "maxContractsPerOrder": MAX_CONTRACTS_PER_ORDER,
 
-                        "maxOrdersPerMinute": MAX_ORDERS_PER_MINUTE
+                        "maxOrdersPerMinute": MAX_ORDERS_PER_MINUTE,
+
+                        "activeContracts": get_active_contracts_payload()
 
                     }
 
@@ -4566,6 +4743,39 @@ async def ws_handler(websocket):
 
 
 
+            if action == "SET_ORDERS_BLOCKED":
+
+                if REQUIRE_AUTH and not state["authenticated"]:
+
+                    print(f" ⛔ SET_ORDERS_BLOCKED de {peer} sem autenticação — ignorado", flush=True)
+
+                    continue
+
+                wants_blocked = bool(data.get("blocked", True))
+                ok_toggle, nota = set_orders_blocked(wants_blocked)
+                if ok_toggle and (not wants_blocked) and bool(data.get("arm", False)):
+                    set_bridge_armed(True)
+
+                payload = {
+                    "ok": ok_toggle,
+                    "blocked": ordens_bloqueadas(),
+                    "ordersBlocked": ordens_bloqueadas(),
+                    "travaAmbiente": ORDERS_BLOCKED,
+                    "envLocked": ORDERS_BLOCKED,
+                    "replayMode": REPLAY_MODE,
+                    "armed": BRIDGE_ARMED or state.get("armed", False),
+                    "note": nota,
+                }
+
+                await broadcast_to_web({"type": "ORDERS_BLOCKED_RESULT", "data": payload})
+                if ok_toggle:
+                    print(f" {'🔒 TRAVA DE EXECUÇÃO ATIVADA PELA TELA' if ORDERS_BLOCKED else '🔓 TRAVA DE EXECUÇÃO DESTRAVADA PELA TELA (DEMO)'} — {nota} — {peer}", flush=True)
+                else:
+                    print(f" ⛔ SET_ORDERS_BLOCKED recusado — {nota} — {peer}", flush=True)
+                continue
+
+
+
             if action == "SET_REPLAY_MODE":
 
                 # Mesmo contrato de segurança do ARM: só quem provou o token mexe na execução.
@@ -4577,11 +4787,31 @@ async def ws_handler(websocket):
                     continue
 
                 wants = bool(data.get("on", True))
-                set_replay_mode(wants)
+                unlock_env = bool(data.get("unlockEnv", False))
+                recusa_ambiente = False
+                nota_override = None
 
-                if REPLAY_MODE:
+                if (not wants) and unlock_env and ORDERS_BLOCKED:
+                    ok_unlock, nota_unlock = set_orders_blocked(False)
+                    if ok_unlock:
+                        set_replay_mode(False)
+                        nota_override = nota_unlock
+                    else:
+                        recusa_ambiente = True
+                        nota_override = nota_unlock
+                else:
+                    set_replay_mode(wants)
+                    if (not wants) and ORDERS_BLOCKED:
+                        recusa_ambiente = True
+
+                if nota_override:
+                    nota = nota_override
+                elif REPLAY_MODE:
                     nota = ("MODO REPLAY/VALIDAÇÃO ligado: ticks, histórico, sinais e diário seguem "
                             "servidos, mas nenhuma ordem de entrada sai, armada ou não")
+                elif ORDERS_BLOCKED:
+                    nota = ("TRAVA DE EXECUÇÃO (ORDERS_BLOCKED=1) continua ligada: use o botão Destravar Ponte "
+                            "para liberar entradas na conta DEMO")
                 else:
                     nota = "entradas liberadas na ponte para clientes ARMADOS (pregão ao vivo)"
 
@@ -4589,7 +4819,7 @@ async def ws_handler(websocket):
                     "on": REPLAY_MODE,
                     "blocked": ordens_bloqueadas(),
                     "envLocked": ORDERS_BLOCKED,
-                    "recusaAmbiente": False,
+                    "recusaAmbiente": recusa_ambiente,
                     "armed": BRIDGE_ARMED or state.get("armed", False),
                     "note": nota,
                 }
@@ -4666,7 +4896,8 @@ async def ws_handler(websocket):
             if action in ("SELECT_ASSET", "SELECT_SYMBOL"):
                 old_sym = SYMBOL
                 new_asset_id = str(data.get("assetId") or "").upper()
-                new_sym = str(data.get("symbol") or "")
+                new_sym_raw = str(data.get("symbol") or "")
+                new_sym, rolou_sym, _orig_sym = normalizar_simbolo_operavel(new_sym_raw) if new_sym_raw else ("", False, "")
                 new_box_pts = float(data.get("boxPoints") or 0)
 
                 if new_asset_id in SUPPORTED_ASSETS:
@@ -4688,6 +4919,15 @@ async def ws_handler(websocket):
                         BOX_POINTS = new_box_pts
                     else:
                         BOX_POINTS = spec["box_points"]
+                if rolou_sym:
+                    print(f" 🔄 [ROLAGEM AUTOMÁTICA] Cliente pediu {new_sym_raw} (vencido) → redirecionado para {SYMBOL}", flush=True)
+                    await send_json(websocket, {
+                        "type": "ACTIVE_CONTRACTS_SYNC",
+                        "data": {
+                            **get_active_contracts_payload(),
+                            "rolled": {"from": new_sym_raw, "to": SYMBOL},
+                        },
+                    })
 
                 eng = get_or_create_engine(SYMBOL)
                 eng.box_points = BOX_POINTS
@@ -5610,7 +5850,11 @@ async def handle_request_history(websocket, req_id, symbol, days, bucket_ms=None
 
 
 
-STREAM_SYMBOLS = ["WINZ26", "WDOZ26", "BITX26"]
+STREAM_SYMBOLS = [
+    SUPPORTED_ASSETS["WIN"]["symbol"],
+    SUPPORTED_ASSETS["WDO"]["symbol"],
+    SUPPORTED_ASSETS["BTCBR"]["symbol"],
+]
 LAST_TICK_TIMES = {s: 0 for s in STREAM_SYMBOLS}
 # Quantos ticks DESSE MESMO milissegundo já entraram. O MT5 emite vários ticks na mesma ms
 # (bid/ask/last mudando dentro do mesmo milissegundo) e o dedup antigo por `<=` no `time_msc`
@@ -5997,10 +6241,21 @@ def capturar_extrato_mt5(rotulo="inicial"):
 
 
 async def extrato_mt5_loop():
-    """Renova o extrato real a cada 5 minutos e no fechamento, sem depender do app aberto."""
+    """Renova o extrato real a cada 5 minutos e verifica virada de dia para rolagem automática B3."""
+    from datetime import date as _date
     while True:
         await asyncio.sleep(300)
         capturar_extrato_mt5("periodico")
+        if _LAST_CONTRACTS_SYNC_DATE != _date.today():
+            mudancas = sincronizar_contratos_vigentes_mt5("virada_dia")
+            if mudancas:
+                await broadcast_to_web({
+                    "type": "ACTIVE_CONTRACTS_SYNC",
+                    "data": {
+                        **get_active_contracts_payload(),
+                        "changes": [{"family": f, "from": a, "to": n} for f, a, n in mudancas],
+                    },
+                })
 
 
 async def main():
@@ -6029,7 +6284,7 @@ async def main():
 
         await asyncio.sleep(5)
 
-
+    sincronizar_contratos_vigentes_mt5("boot")
 
     conta = mt5.account_info()
 

@@ -321,6 +321,82 @@ async def test_5_desconexao_e_isolamento_de_seguranca():
     checar("Cliente desconectado foi removido de CONNECTED_CLIENTS", ws not in ponte.CONNECTED_CLIENTS)
 
 
+async def test_6_controle_trava_execucao_somente_demo():
+    print("\n6. Controle da trava ORDERS_BLOCKED pela tela (somente conta DEMO)", flush=True)
+    orig_orders_blocked = ponte.ORDERS_BLOCKED
+    orig_replay_mode = ponte.REPLAY_MODE
+    orig_armed = ponte.BRIDGE_ARMED
+    orig_account_info = ponte.mt5.account_info
+    token_esperado = ponte.AUTH_TOKEN or "TOKEN_PADRAO"
+
+    class RealAccountInfoStub(AccountInfoStub):
+        login = 99999999
+        server = "XPMT5-PRD"
+        trade_mode = 2
+
+    try:
+        # 6a) Sem autenticação, SET_ORDERS_BLOCKED é ignorado
+        ponte.ORDERS_BLOCKED = True
+        ponte.REPLAY_MODE = False
+        ws_unauth = MockWebSocket([
+            {"action": "SET_ORDERS_BLOCKED", "blocked": False},
+        ])
+        await ponte.ws_handler(ws_unauth)
+        checar("SET_ORDERS_BLOCKED sem AUTH é ignorado", ponte.ORDERS_BLOCKED is True)
+        checar("Sem AUTH não recebe ORDERS_BLOCKED_RESULT", len(ws_unauth.get_sent_json("ORDERS_BLOCKED_RESULT")) == 0)
+
+        # 6b) Em conta REAL, destravamento pelo app é RECUSADO
+        ponte.ORDERS_BLOCKED = True
+        ponte.REPLAY_MODE = False
+        ponte.mt5.account_info = lambda: RealAccountInfoStub()
+        ws_real = MockWebSocket([
+            {"action": "AUTH", "token": token_esperado, "armed": False},
+            {"action": "SET_ORDERS_BLOCKED", "blocked": False},
+        ])
+        await ponte.ws_handler(ws_real)
+        res_real = ws_real.get_sent_json("ORDERS_BLOCKED_RESULT")
+        checar("Conta REAL recebe ORDERS_BLOCKED_RESULT", len(res_real) == 1)
+        if res_real:
+            d = res_real[0].get("data", {})
+            checar("Conta REAL recusa destravamento (ok=False)", d.get("ok") is False, str(d))
+            checar("Conta REAL mantém ORDERS_BLOCKED=True", ponte.ORDERS_BLOCKED is True and d.get("blocked") is True)
+
+        # 6c) Em conta DEMO, operador consegue destravar e travar de volta pela tela
+        ponte.ORDERS_BLOCKED = True
+        ponte.REPLAY_MODE = True
+        ponte.mt5.account_info = lambda: AccountInfoStub()
+        ws_demo = MockWebSocket([
+            {"action": "AUTH", "token": token_esperado, "armed": False},
+            {"action": "SET_ORDERS_BLOCKED", "blocked": False},
+            {"action": "SET_ORDERS_BLOCKED", "blocked": True},
+        ])
+        await ponte.ws_handler(ws_demo)
+        res_demo = ws_demo.get_sent_json("ORDERS_BLOCKED_RESULT")
+        checar("Conta DEMO recebe 2 respostas ORDERS_BLOCKED_RESULT", len(res_demo) == 2, f"count={len(res_demo)}")
+        if len(res_demo) == 2:
+            d_unlock = res_demo[0].get("data", {})
+            d_lock = res_demo[1].get("data", {})
+            checar("Conta DEMO destrava (ok=True, blocked=False)", d_unlock.get("ok") is True and d_unlock.get("blocked") is False and d_unlock.get("travaAmbiente") is False)
+            checar("Conta DEMO trava de volta (ok=True, blocked=True)", d_lock.get("ok") is True and d_lock.get("blocked") is True and d_lock.get("travaAmbiente") is True)
+        checar("Estado final após travar de volta é ORDERS_BLOCKED=True", ponte.ORDERS_BLOCKED is True)
+
+        # 6d) SET_REPLAY_MODE com on=False e unlockEnv=True destrava na DEMO
+        ponte.ORDERS_BLOCKED = True
+        ponte.REPLAY_MODE = True
+        ws_replay_unlock = MockWebSocket([
+            {"action": "AUTH", "token": token_esperado, "armed": False},
+            {"action": "SET_REPLAY_MODE", "on": False, "unlockEnv": True},
+        ])
+        await ponte.ws_handler(ws_replay_unlock)
+        res_rep = ws_replay_unlock.get_sent_json("REPLAY_MODE_RESULT")
+        checar("SET_REPLAY_MODE(on=False, unlockEnv=True) na DEMO destrava", len(res_rep) == 1 and res_rep[0].get("data", {}).get("blocked") is False and ponte.ORDERS_BLOCKED is False)
+    finally:
+        ponte.ORDERS_BLOCKED = orig_orders_blocked
+        ponte.REPLAY_MODE = orig_replay_mode
+        ponte.BRIDGE_ARMED = orig_armed
+        ponte.mt5.account_info = orig_account_info
+
+
 async def main():
     print("=" * 70, flush=True)
     print(" SUÍTE DE INTEGRAÇÃO: INTERFACE -> PONTE MT5 -> HISTÓRICO", flush=True)
@@ -332,6 +408,7 @@ async def main():
         await test_3_request_history_sem_nameerror_e_despacho()
         await test_4_falha_de_historico_produz_erro_ou_fallback_explicito()
         await test_5_desconexao_e_isolamento_de_seguranca()
+        await test_6_controle_trava_execucao_somente_demo()
     finally:
         ponte.mt5 = _orig_mt5
         ponte.fetch_mt5_deals = _orig_fetch_deals
