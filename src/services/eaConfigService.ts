@@ -479,7 +479,7 @@ export const BUILT_IN_PRESETS: ConfigPreset[] = [
       boxPoints: 100,
       contracts: 1,
       minDeltaThreshold: 50,
-      stopLossPoints: 200,
+      stopLossPoints: 250,
       takeProfitPoints: 400,
       enablePartialExit: false,
       trailingStop: false,
@@ -868,6 +868,7 @@ export class EaConfigService {
       breakevenOffsetPoints: config.breakevenOffsetPoints,
       breakevenTriggerPoints: config.breakevenTriggerPoints,
       breakevenLockPoints: config.breakevenLockPoints,
+      maxPyramids: (config as any).maxPyramids,
     });
   }
 }

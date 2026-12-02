@@ -59,6 +59,10 @@ interface AssetStrategyPanelProps {
   onSelectAsset?: (id: AssetId) => void;
   /** Quando true (ex: aba dedicada EAs), mantém o painel sempre expandido. */
   alwaysExpanded?: boolean;
+  /** PnL real do dia por ativo (MT5 dayStatsBySymbol + flutuante) para alimentar as abas WIN/WDO/BIT sem lixo de localStorage */
+  assetPnlByKey?: Partial<Record<AssetKey, number>>;
+  /** Resultado do dia vindo de ordens manuais (boleta 999999 / terminal 0) no ativo atual para conciliar Robôs + Manual = Dia */
+  manualDayPnl?: number;
 }
 
 export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
@@ -81,6 +85,8 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
   allAssetStrategies,
   onSelectAsset,
   alwaysExpanded = false,
+  assetPnlByKey,
+  manualDayPnl = 0,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (alwaysExpanded) return false;
@@ -148,9 +154,12 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
 
           {ASSET_TABS.map((tab) => {
             const isCur = assetId === tab.key;
-            const strats = allAssetStrategies?.[tab.key] || (isCur ? strategies : []);
+            const strats = isCur ? strategies : (allAssetStrategies?.[tab.key] || []);
             const tabActiveCount = strats.filter((s) => s.isActive).length;
-            const tabPnl = strats.reduce((acc, s) => acc + (s.pnl || 0), 0);
+            const liveTabPnl = assetPnlByKey?.[tab.key];
+            const tabPnl = typeof liveTabPnl === 'number' && Number.isFinite(liveTabPnl)
+              ? liveTabPnl
+              : strats.reduce((acc, s) => acc + (s.pnl || 0), 0);
             const scale = isCur && currentScaleLabel ? currentScaleLabel : tab.defaultR;
 
             return (
@@ -261,9 +270,9 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* PnL Geral do Ativo */}
+          {/* PnL Geral do Ativo (Robôs + Manual = Dia na Boleta) */}
           <div className="flex items-center gap-1.5 text-[11px] bg-slate-900/80 px-2 py-0.5 rounded border border-slate-800">
-            <span className="text-slate-400 font-medium">PnL Total:</span>
+            <span className="text-slate-400 font-medium">{Math.abs(manualDayPnl) >= 0.01 ? 'Robôs:' : 'PnL Total:'}</span>
             <span
               className={`font-mono font-bold ${totalAssetPnl > 0
                   ? 'text-emerald-400'
@@ -272,8 +281,22 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
                     : 'text-slate-300'
                 }`}
             >
-              R$ {totalAssetPnl.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {totalAssetPnl > 0 ? '+' : ''}R$ {totalAssetPnl.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
+            {Math.abs(manualDayPnl) >= 0.01 && (
+              <>
+                <span className="text-slate-600">|</span>
+                <span className="text-slate-400 font-medium">Manual:</span>
+                <span className={`font-mono font-bold ${manualDayPnl > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {manualDayPnl > 0 ? '+' : ''}R$ {manualDayPnl.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+                <span className="text-slate-600">|</span>
+                <span className="text-slate-400 font-medium">Dia:</span>
+                <span className={`font-mono font-bold ${(totalAssetPnl + manualDayPnl) > 0 ? 'text-emerald-400' : (totalAssetPnl + manualDayPnl) < 0 ? 'text-rose-400' : 'text-slate-300'}`}>
+                  {(totalAssetPnl + manualDayPnl) > 0 ? '+' : ''}R$ {(totalAssetPnl + manualDayPnl).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </>
+            )}
           </div>
 
           {/* Botão Global: ZERAR TODAS */}

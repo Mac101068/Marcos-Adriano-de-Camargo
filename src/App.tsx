@@ -212,7 +212,6 @@ if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined')
 }
 
 import { IntradayOrderAudit } from './components/IntradayOrderAudit';
-import { DirectionalEAsPanel } from './components/DirectionalEAsPanel';
 
 import { ProjectDossierPdfModal } from './components/ProjectDossierPdfModal';
 
@@ -436,8 +435,6 @@ export default function App() {
   };
 
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => AuthService.getCurrentUser());
-  // Aba EAs: abre no modelo novo (AssetStrategyPanel em linhas com engrenagem); legado opcional
-  const [legacyEAsView, setLegacyEAsView] = useState<boolean>(false);
 
   // Resultado da migração da trava de horário. É ref porque o useState do `config` logo abaixo
 
@@ -554,23 +551,48 @@ export default function App() {
     const loaded = EaConfigService.loadSavedConfig();
     const resolvedAssetId = (loaded.assetId || 'WIN') as AssetId;
     const initialAssetParams = getAssetTradeParams(resolvedAssetId);
+    // Fonte única de verdade: os parâmetros configurados na linha do Robô Mãe (AssetStrategyPanel)
+    // prevalecem sobre o cache legado de outras páginas.
+    const storedStrats = loadStoredAssetStrategies();
+    const motherStrat = (storedStrats[toAssetKey(resolvedAssetId)] || []).find(
+      (s) => s.magic === 102030 || s.id.includes('mother')
+    );
+    const mp = motherStrat?.customParams;
     const mergedWithAsset: AutomationConfig = {
       ...loaded,
-      boxPoints: initialAssetParams.boxPoints,
-      stopLossPoints: initialAssetParams.stopLossPoints,
-      takeProfitPoints: initialAssetParams.takeProfitPoints,
+      boxPoints: mp?.boxPoints ?? initialAssetParams.boxPoints,
+      stopLossPoints: mp?.stopLossPoints ?? initialAssetParams.stopLossPoints,
+      takeProfitPoints: mp?.takeProfitPoints ?? initialAssetParams.takeProfitPoints,
       partialPoints: initialAssetParams.partialPoints,
-      breakevenOffsetPoints: initialAssetParams.breakevenOffsetPoints,
-      trailingDistancePoints: initialAssetParams.trailingDistancePoints,
-      breakevenTriggerPoints: (initialAssetParams as any).breakevenTriggerPoints ?? 0,
+      breakevenOffsetPoints: mp?.breakevenOffsetPoints ?? initialAssetParams.breakevenOffsetPoints,
+      trailingDistancePoints: mp?.trailingDistancePoints ?? initialAssetParams.trailingDistancePoints,
+      breakevenTriggerPoints: mp?.breakevenTriggerPoints ?? (initialAssetParams as any).breakevenTriggerPoints ?? 0,
       breakevenLockPoints: (initialAssetParams as any).breakevenLockPoints ?? 0,
-      minDeltaThreshold: initialAssetParams.minDeltaThreshold,
-      contracts: initialAssetParams.contracts,
+      minDeltaThreshold: mp?.minDeltaThreshold ?? initialAssetParams.minDeltaThreshold,
+      contracts: mp?.contracts ?? initialAssetParams.contracts,
+      ...(mp?.maxPyramids !== undefined ? { maxPyramids: mp.maxPyramids } : {}),
     };
 
     const { strategy } = StrategyLibraryService.ensureActiveStrategy(mergedWithAsset);
-
-    return StrategyLibraryService.resolveOperational(strategy, mergedWithAsset);
+    const resolved = StrategyLibraryService.resolveOperational(strategy, mergedWithAsset);
+    // Garante que SL/TP/Lote/BE/TS/Pirâmides configurados no Robô Mãe (AssetStrategyPanel)
+    // nunca sejam sobrescritos de volta pelo snapshot antigo da biblioteca no boot.
+    if (mp) {
+      return {
+        ...resolved,
+        ...(mp.boxPoints !== undefined ? { boxPoints: mp.boxPoints } : {}),
+        ...(mp.stopLossPoints !== undefined ? { stopLossPoints: mp.stopLossPoints } : {}),
+        ...(mp.takeProfitPoints !== undefined ? { takeProfitPoints: mp.takeProfitPoints } : {}),
+        ...(mp.breakevenOffsetPoints !== undefined ? { breakevenOffsetPoints: mp.breakevenOffsetPoints } : {}),
+        ...(mp.breakevenTriggerPoints !== undefined ? { breakevenTriggerPoints: mp.breakevenTriggerPoints } : {}),
+        ...(mp.trailingActivationPoints !== undefined ? { trailingActivationPoints: mp.trailingActivationPoints } : {}),
+        ...(mp.trailingDistancePoints !== undefined ? { trailingDistancePoints: mp.trailingDistancePoints } : {}),
+        ...(mp.minDeltaThreshold !== undefined ? { minDeltaThreshold: mp.minDeltaThreshold } : {}),
+        ...(mp.contracts !== undefined ? { contracts: mp.contracts } : {}),
+        ...(mp.maxPyramids !== undefined ? { maxPyramids: mp.maxPyramids } : {}),
+      };
+    }
+    return resolved;
 
   });
 
@@ -1007,28 +1029,57 @@ export default function App() {
   }, [asset.id]);
 
   const handleUpdateStrategyParams = useCallback((strategyId: string, params: StrategyCustomParams) => {
+    let motherPatch: Partial<AutomationConfig> | null = null;
+    let updatedDirMagic: number | null = null;
+    let updatedDirParams: StrategyCustomParams | null = null;
+
     setAssetStrategies((prev) => {
       const k = toAssetKey(asset.id);
       const list = prev[k] || [];
       const nextList = list.map((s) => {
         if (s.id !== strategyId) return s;
         const updatedParams = { ...(s.customParams || {}), ...params };
-        if (s.magic === 102030) {
-          setConfig((c) => ({
-            ...c,
-            contracts: updatedParams.contracts ?? c.contracts,
-            stopLossPoints: updatedParams.stopLossPoints ?? c.stopLossPoints,
-            takeProfitPoints: updatedParams.takeProfitPoints ?? c.takeProfitPoints,
-            breakevenTriggerPoints: updatedParams.breakevenTriggerPoints ?? c.breakevenTriggerPoints,
-            breakevenOffsetPoints: updatedParams.breakevenOffsetPoints ?? c.breakevenOffsetPoints,
-            trailingActivationPoints: updatedParams.trailingActivationPoints ?? c.trailingActivationPoints,
-            trailingDistancePoints: updatedParams.trailingDistancePoints ?? c.trailingDistancePoints,
-          }));
+        if (s.magic === 102030 || s.id.includes('mother')) {
+          motherPatch = {
+            ...(updatedParams.contracts !== undefined ? { contracts: updatedParams.contracts } : {}),
+            ...(updatedParams.boxPoints !== undefined ? { boxPoints: updatedParams.boxPoints } : {}),
+            ...(updatedParams.stopLossPoints !== undefined ? { stopLossPoints: updatedParams.stopLossPoints } : {}),
+            ...(updatedParams.takeProfitPoints !== undefined ? { takeProfitPoints: updatedParams.takeProfitPoints } : {}),
+            ...(updatedParams.breakevenTriggerPoints !== undefined ? { breakevenTriggerPoints: updatedParams.breakevenTriggerPoints } : {}),
+            ...(updatedParams.breakevenOffsetPoints !== undefined ? { breakevenOffsetPoints: updatedParams.breakevenOffsetPoints } : {}),
+            ...(updatedParams.trailingActivationPoints !== undefined ? { trailingActivationPoints: updatedParams.trailingActivationPoints } : {}),
+            ...(updatedParams.trailingDistancePoints !== undefined ? { trailingDistancePoints: updatedParams.trailingDistancePoints } : {}),
+            ...(updatedParams.minDeltaThreshold !== undefined ? { minDeltaThreshold: updatedParams.minDeltaThreshold } : {}),
+            ...(updatedParams.maxPyramids !== undefined ? { maxPyramids: updatedParams.maxPyramids } as Partial<AutomationConfig> : {}),
+          };
+        } else {
+          updatedDirMagic = s.magic;
+          updatedDirParams = updatedParams;
         }
         return { ...s, customParams: updatedParams };
       });
       return { ...prev, [k]: nextList };
     });
+
+    // Propaga imediatamente os parâmetros do Robô Mãe para config, storage do ativo, Boleta e ponte MT5 (SYNC_EA_CONFIG)
+    if (motherPatch) {
+      handleBoletaConfigPatchRef.current?.(motherPatch);
+    }
+
+    // Propaga também para robôs direcionais (100001/100002/201xxx..206xxx)
+    if (updatedDirMagic && updatedDirParams && allDirectionalRobotsRef.current?.[updatedDirMagic]) {
+      const dp = updatedDirParams as StrategyCustomParams;
+      allDirectionalRobotsRef.current[updatedDirMagic].updateConfig({
+        ...(dp.contracts !== undefined ? { contracts: dp.contracts } : {}),
+        ...(dp.stopLossPoints !== undefined ? { stopLossPoints: dp.stopLossPoints } : {}),
+        ...(dp.takeProfitPoints !== undefined ? { takeProfitPoints: dp.takeProfitPoints } : {}),
+        ...(dp.breakevenOffsetPoints !== undefined ? { breakevenOffsetPoints: dp.breakevenOffsetPoints } : {}),
+        ...(dp.trailingActivationPoints !== undefined ? { trailingActivationPoints: dp.trailingActivationPoints } : {}),
+        ...(dp.trailingDistancePoints !== undefined ? { trailingDistancePoints: dp.trailingDistancePoints } : {}),
+        ...(dp.minDeltaThreshold !== undefined ? { minDeltaThreshold: dp.minDeltaThreshold } : {}),
+      });
+      syncDirectionalSnapshots();
+    }
   }, [asset.id]);
 
   const mobileMoreTabsActive = ['simulador', 'comparativo', 'avaliacao', 'audit', 'settings', 'studio', 'docs', 'admin', 'python'].includes(activeTab);
@@ -6818,6 +6869,50 @@ export default function App() {
       const aKey = toAssetKey(asset.id || finalConfig.symbol);
       EaConfigService.saveConfigForAsset(aKey, finalConfig);
       setConfigsByAsset((prevMap) => ({ ...prevMap, [aKey]: finalConfig }));
+
+      // Espelha alterações de SL/TP/Lote/BE/TS feitas na Boleta ou Motor de volta na linha do Robô Mãe
+      if (
+        patch.contracts !== undefined ||
+        patch.stopLossPoints !== undefined ||
+        patch.takeProfitPoints !== undefined ||
+        patch.breakevenTriggerPoints !== undefined ||
+        patch.breakevenOffsetPoints !== undefined ||
+        patch.trailingActivationPoints !== undefined ||
+        patch.trailingDistancePoints !== undefined ||
+        patch.boxPoints !== undefined
+      ) {
+        setAssetStrategies((prevStrats) => {
+          const curList = prevStrats[aKey] || [];
+          const nextList = curList.map((s) => {
+            if (!(s.magic === 102030 || s.id.includes('mother'))) return s;
+            return {
+              ...s,
+              customParams: {
+                ...(s.customParams || {}),
+                ...(patch.contracts !== undefined ? { contracts: patch.contracts } : {}),
+                ...(patch.stopLossPoints !== undefined ? { stopLossPoints: patch.stopLossPoints } : {}),
+                ...(patch.takeProfitPoints !== undefined ? { takeProfitPoints: patch.takeProfitPoints } : {}),
+                ...(patch.breakevenTriggerPoints !== undefined ? { breakevenTriggerPoints: patch.breakevenTriggerPoints } : {}),
+                ...(patch.breakevenOffsetPoints !== undefined ? { breakevenOffsetPoints: patch.breakevenOffsetPoints } : {}),
+                ...(patch.trailingActivationPoints !== undefined ? { trailingActivationPoints: patch.trailingActivationPoints } : {}),
+                ...(patch.trailingDistancePoints !== undefined ? { trailingDistancePoints: patch.trailingDistancePoints } : {}),
+                ...(patch.boxPoints !== undefined ? { boxPoints: patch.boxPoints } : {}),
+              },
+            };
+          });
+          return { ...prevStrats, [aKey]: nextList };
+        });
+      }
+
+      // Envia SYNC_EA_CONFIG imediato à ponte sempre que parâmetros operacionais mudarem
+      if (!isRemoteSync && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          const syncPayload = JSON.parse(EaConfigService.buildBridgeSyncMessage(finalConfig));
+          syncPayload.assetKey = aKey;
+          syncPayload.symbol = chartSymbolFor(asset);
+          wsRef.current.send(JSON.stringify(syncPayload));
+        } catch { }
+      }
       return finalConfig;
     });
   };
@@ -9496,14 +9591,19 @@ export default function App() {
 
     const unconfirmed = next.status === 'a_confirmar';
 
-    // 2. Carrega a configuração estritamente isolada do novo ativo
+    // 2. Carrega a configuração estritamente isolada do novo ativo (priorizando os parâmetros do Robô Mãe no painel)
     const loadedNextConfig = EaConfigService.loadSavedConfigForAsset(nextAssetKey);
     const defNext = EaConfigService.getDefaultConfigForAsset(nextAssetKey);
+    const nextMotherStrat = (assetStrategies[nextAssetKey] || DEFAULT_STRATEGIES_BY_ASSET[nextAssetKey] || []).find(
+      (s) => s.magic === 102030 || s.id.includes('mother')
+    );
+    const nextMp = nextMotherStrat?.customParams;
 
-    let saneBoxPoints = loadedNextConfig.boxPoints || defNext.boxPoints;
-    let saneDelta = loadedNextConfig.minDeltaThreshold ?? defNext.minDeltaThreshold;
-    let saneSL = loadedNextConfig.stopLossPoints || defNext.stopLossPoints;
-    let saneTP = loadedNextConfig.takeProfitPoints || defNext.takeProfitPoints;
+    let saneBoxPoints = nextMp?.boxPoints ?? loadedNextConfig.boxPoints ?? defNext.boxPoints;
+    let saneDelta = nextMp?.minDeltaThreshold ?? loadedNextConfig.minDeltaThreshold ?? defNext.minDeltaThreshold;
+    let saneSL = nextMp?.stopLossPoints ?? loadedNextConfig.stopLossPoints ?? defNext.stopLossPoints;
+    let saneTP = nextMp?.takeProfitPoints ?? loadedNextConfig.takeProfitPoints ?? defNext.takeProfitPoints;
+    const saneContracts = nextMp?.contracts ?? loadedNextConfig.contracts ?? defNext.contracts;
 
     if (id === 'WDO') {
       if (!saneBoxPoints || saneBoxPoints > 5) saneBoxPoints = 2.5;
@@ -9524,6 +9624,12 @@ export default function App() {
       minDeltaThreshold: saneDelta,
       stopLossPoints: saneSL,
       takeProfitPoints: saneTP,
+      contracts: saneContracts,
+      ...(nextMp?.breakevenTriggerPoints !== undefined ? { breakevenTriggerPoints: nextMp.breakevenTriggerPoints } : {}),
+      ...(nextMp?.breakevenOffsetPoints !== undefined ? { breakevenOffsetPoints: nextMp.breakevenOffsetPoints } : {}),
+      ...(nextMp?.trailingActivationPoints !== undefined ? { trailingActivationPoints: nextMp.trailingActivationPoints } : {}),
+      ...(nextMp?.trailingDistancePoints !== undefined ? { trailingDistancePoints: nextMp.trailingDistancePoints } : {}),
+      ...(nextMp?.maxPyramids !== undefined ? { maxPyramids: nextMp.maxPyramids } : {}),
       // Filtros memorizados por ativo com fallback nos valores ótimos
       flowTrendFilterEnabled: loadedNextConfig.flowTrendFilterEnabled ?? defNext.flowTrendFilterEnabled ?? true,
       flowTrendLookback: loadedNextConfig.flowTrendLookback ?? defNext.flowTrendLookback ?? 20,
@@ -9726,11 +9832,14 @@ export default function App() {
         symbol: chartSymbolFor(next),
         boxPoints: assetParams.boxPoints,
       }));
-      wsRef.current.send(JSON.stringify({
-        action: 'SYNC_EA_CONFIG',
-        assetKey: nextAssetKey,
-        config: updated,
-      }));
+      try {
+        const syncMsg = JSON.parse(EaConfigService.buildBridgeSyncMessage(updated));
+        syncMsg.assetKey = nextAssetKey;
+        syncMsg.symbol = chartSymbolFor(next);
+        wsRef.current.send(JSON.stringify(syncMsg));
+      } catch {
+        wsRef.current.send(EaConfigService.buildBridgeSyncMessage(updated));
+      }
       // O backfill é enviado automaticamente pelo backend ao processar SELECT_ASSET se o símbolo mudar.
       // Enviar GET_BACKFILL imediatamente após SELECT_ASSET duplicava a carga massiva de ticks no WebSocket.
       wsRef.current.send(JSON.stringify({ action: 'LIST_LOCAL_PREGOES', symbol: chartSymbolFor(next) }));
@@ -9888,7 +9997,7 @@ export default function App() {
 
   const hedgeBook: HedgeBook = React.useMemo(() => {
     // Posições abertas no hedge só existem enquanto estiver conectado ao MT5 ou rodando replay/simulador
-    const isReplayActive = Boolean(isReplaying || isReplayingRef.current || isSimulating);
+    const isReplayActive = Boolean(isReplaying || isReplayingRef.current || (isSimulating && mt5State.status !== 'CONNECTED'));
     const currentSessionType: 'DEMO' | 'REPLAY' = isReplayActive ? 'REPLAY' : 'DEMO';
     const canHaveLivePositions = mt5State.status === 'CONNECTED' || isReplayActive;
     const isRealMT5 = mt5State.status === 'CONNECTED' && !isReplayActive && currentSessionType === 'DEMO';
@@ -10192,7 +10301,7 @@ export default function App() {
   const displayedAssetStrategies = React.useMemo(() => {
     const livePositions: Array<any> = Array.isArray(mt5State.positions) ? mt5State.positions : [];
     const liveDeals: Array<any> = Array.isArray(mt5State.deals) ? mt5State.deals : [];
-    const isLiveMt5Session = mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current && !isSimulating;
+    const isLiveMt5Session = mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current;
     const isSameDayOrder = (ts?: number) => {
       if (!ts) return false;
       const ms = Number(ts) > 1e12 ? Number(ts) : Number(ts) * 1000;
@@ -10261,8 +10370,8 @@ export default function App() {
         }
       }
 
-      const totalPnl = (strat.pnl || 0) + closedPnl + openPnl;
-      const totalTrades = (strat.trades || 0) + closedTrades + openCount;
+      const totalPnl = isLiveMt5Session ? (closedPnl + openPnl) : ((strat.pnl || 0) + closedPnl + openPnl);
+      const totalTrades = isLiveMt5Session ? (closedTrades + openCount) : ((strat.trades || 0) + closedTrades + openCount);
 
       return {
         ...strat,
@@ -10271,6 +10380,44 @@ export default function App() {
       };
     });
   }, [currentAssetStrategies, orders, mt5State.positions, mt5State.deals, mt5State.status, asset, activeAssetKey, currentPrice, isReplaying, isSimulating]);
+
+  // PnL real do dia por ativo (WIN/WDO/BIT) direto do MT5 para as abas do AssetStrategyPanel
+  // (elimina valores antigos residuais salvos em localStorage, como WDO R$ -145 de dias passados).
+  const assetPnlByKey = React.useMemo<Partial<Record<AssetKey, number>>>(() => {
+    const isLiveMt5 = mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current;
+    if (!isLiveMt5) return {};
+    const statsBySym = (mt5State as any).dayStatsBySymbol || {};
+    const livePositions: Array<any> = Array.isArray(mt5State.positions) ? mt5State.positions : [];
+    const calcFor = (k: AssetKey): number => {
+      const st = statsBySym[k] || (k === 'BIT' ? (statsBySym['BTCBR'] || statsBySym['BTC']) : undefined);
+      const realized = Number(st?.netRealized ?? ((Number(st?.realizedProfit || 0) + Number(st?.realizedLoss || 0)) || 0));
+      const floating = livePositions
+        .filter((p) => {
+          const sym = String(p.symbol || '').toUpperCase();
+          if (k === 'WIN') return sym.includes('WIN');
+          if (k === 'WDO') return sym.includes('WDO');
+          return sym.includes('BIT') || sym.includes('BTC');
+        })
+        .reduce((acc, p) => acc + Number(p.profit || 0), 0);
+      const total = realized + floating;
+      return Number.isFinite(total) ? total : 0;
+    };
+    return {
+      WIN: calcFor('WIN'),
+      WDO: calcFor('WDO'),
+      BIT: calcFor('BIT'),
+    };
+  }, [mt5State.status, (mt5State as any).dayStatsBySymbol, mt5State.positions, isReplaying]);
+
+  // Diferença explícita entre Total Dia (Boleta/MT5) e soma dos Robôs (ex: ordens da Boleta Manual 999999 / terminal 0)
+  const manualDayPnl = React.useMemo(() => {
+    const isLiveMt5 = mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current;
+    if (!isLiveMt5) return 0;
+    const robotsSum = displayedAssetStrategies.reduce((acc, s) => acc + (s.pnl || 0), 0);
+    const totalDayAsset = assetPnlByKey[activeAssetKey] ?? hedgeBook.dayPnl;
+    const diff = totalDayAsset - robotsSum;
+    return Number.isFinite(diff) && Math.abs(diff) >= 0.01 ? diff : 0;
+  }, [mt5State.status, isReplaying, displayedAssetStrategies, assetPnlByKey, activeAssetKey, hedgeBook.dayPnl]);
 
 
 
@@ -11414,6 +11561,8 @@ ${lastReplay.source === 'REAL'
                   assetLabel={asset.label}
                   strategies={displayedAssetStrategies}
                   allAssetStrategies={assetStrategies}
+                  assetPnlByKey={assetPnlByKey}
+                  manualDayPnl={manualDayPnl}
                   onSelectAsset={handleSelectAsset}
                   currentScaleLabel={renkoScaleLabel(config.boxPoints, asset)}
                   currentBoxPoints={config.boxPoints}
@@ -11833,124 +11982,50 @@ ${lastReplay.source === 'REAL'
 
             {activeTab === 'eas' && (
               <div className="h-full w-full flex flex-col">
-                {/* Faixa de escopo: modelo NOVO em linhas por ativo (padrão) + alternância opcional para o painel legado */}
+                {/* Faixa de escopo: aba EAs dedicada ao modelo novo em linhas (sem painel legado) */}
                 <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-1.5 border-b border-slate-800 bg-slate-950/70 text-[11px]">
                   <span className="flex items-center gap-2 min-w-0 text-slate-400">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                     <span className="truncate">
-                      <b className="text-slate-200">
-                        {legacyEAsView ? 'Painel Clássico (Legado) — Hedge Direcional' : 'Modelos, Hedge Direcional & EAs (Novo Modelo)'}
-                      </b>{' '}
-                      — compra (100001), venda (100002), robô principal e estratégias por ativo.
+                      <b className="text-slate-200">Modelos, Hedge Direcional & EAs</b> — compra (100001), venda (100002), robô principal e estratégias por ativo.
                     </span>
                   </span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setLegacyEAsView((prev) => !prev)}
-                      className="px-2 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white text-[10px] font-semibold transition-colors cursor-pointer"
-                      title={legacyEAsView ? 'Voltar ao modelo novo em linhas (AssetStrategyPanel)' : 'Abrir painel clássico legado (DirectionalEAsPanel)'}
-                    >
-                      {legacyEAsView ? '← Voltar ao Novo Modelo' : 'Painel Clássico (Legado)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('chart')}
-                      title="Voltar ao gráfico Renko com a Boleta e o painel de estratégias"
-                      className="flex items-center gap-1.5 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 font-semibold hover:bg-amber-500/20 transition-colors cursor-pointer shrink-0"
-                    >
-                      <Activity className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        Principal #{config.magicNumber ?? 102030} · {activeStrategyName || 'sem estratégia'} · gráfico
-                      </span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('chart')}
+                    title="Voltar ao gráfico Renko com a Boleta e o painel de estratégias"
+                    className="flex items-center gap-1.5 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 font-semibold hover:bg-amber-500/20 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Activity className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      Principal #{config.magicNumber ?? 102030} · {activeStrategyName || 'sem estratégia'} · gráfico
+                    </span>
+                  </button>
                 </div>
                 <div className="flex-1 min-h-0 overflow-y-auto">
-                  {!legacyEAsView ? (
-                    <AssetStrategyPanel
-                      alwaysExpanded
-                      assetId={toAssetKey(asset.id)}
-                      assetLabel={asset.label}
-                      strategies={displayedAssetStrategies}
-                      allAssetStrategies={assetStrategies}
-                      onSelectAsset={handleSelectAsset}
-                      currentScaleLabel={renkoScaleLabel(config.boxPoints, asset)}
-                      currentBoxPoints={config.boxPoints}
-                      executionMode={strategyExecutionMode}
-                      onToggleExecutionMode={handleToggleStrategyExecutionMode}
-                      onBoxPointsChange={(pts) => handleBoletaConfigPatch({ boxPoints: pts })}
-                      onToggleActive={handleToggleStrategyActive}
-                      onToggleHedge={handleToggleStrategyHedge}
-                      onResetPnl={handleResetStrategyPnl}
-                      onResetAllPnl={handleResetAllStrategiesPnl}
-                      onCloseStrategyPositions={handleCloseStrategyPositions}
-                      onCloseAllStrategiesPositions={handleCloseAllStrategiesPositions}
-                      onUpdateParams={handleUpdateStrategyParams}
-                      onOpenMasterSettings={() => setActiveTab('settings')}
-                    />
-                  ) : (
-                    <DirectionalEAsPanel
-                      asset={asset}
-                      config={config}
-                      allStrategySnapshots={allStrategySnapshots}
-                      directionalSnapshots={
-                        directionalSnapshots || {
-                          buy: directionalRobots.buy.getSnapshot(),
-                          sell: directionalRobots.sell.getSnapshot(),
-                        }
-                      }
-                      onToggleRobot={handleToggleDirectionalRobot}
-                      onUpdateDirectionalConfig={(magic, patch) => {
-                        const targetRobot = allDirectionalRobotsRef.current?.[magic];
-                        if (!targetRobot) return;
-                        targetRobot.updateConfig(patch);
-                        setOrders((prev) =>
-                          prev.map((o) => {
-                            if (o.status !== 'OPEN' || o.magicNumber !== magic) return o;
-                            const pos = targetRobot.positions.find((p) => p.id === o.id);
-                            if (!pos) return o;
-                            return {
-                              ...o,
-                              stopLoss: pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : o.stopLoss,
-                              takeProfit: pos.takeProfit && pos.takeProfit > 0 ? pos.takeProfit : o.takeProfit,
-                              isBreakevenActive: Boolean(pos.isBreakevenActive),
-                            };
-                          })
-                        );
-                        syncDirectionalSnapshots();
-                        try {
-                          saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
-                        } catch { }
-                      }}
-                      onChangeExecutionMode={(magic, mode) => {
-                        const targetRobot = allDirectionalRobotsRef.current?.[magic];
-                        if (!targetRobot) return;
-                        targetRobot.setExecutionMode(mode);
-                        syncDirectionalSnapshots();
-                        try {
-                          saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic, mode });
-                        } catch { }
-                      }}
-                      onResetBook={(magic) => {
-                        if (!allDirectionalRobotsRef.current) return;
-                        if (magic) {
-                          allDirectionalRobotsRef.current[magic]?.resetBook();
-                        } else {
-                          for (const r of Object.values(allDirectionalRobotsRef.current)) {
-                            r.resetBook();
-                          }
-                        }
-                        setOrders((prev) =>
-                          prev.filter((o) => (magic ? o.magicNumber !== magic : !ALL_DIRECTIONAL_MAGICS.has(o.magicNumber || 0)))
-                        );
-                        syncDirectionalSnapshots();
-                        try {
-                          saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
-                        } catch { }
-                      }}
-                    />
-                  )}
+                  <AssetStrategyPanel
+                    alwaysExpanded
+                    assetId={toAssetKey(asset.id)}
+                    assetLabel={asset.label}
+                    strategies={displayedAssetStrategies}
+                    allAssetStrategies={assetStrategies}
+                    assetPnlByKey={assetPnlByKey}
+                    manualDayPnl={manualDayPnl}
+                    onSelectAsset={handleSelectAsset}
+                    currentScaleLabel={renkoScaleLabel(config.boxPoints, asset)}
+                    currentBoxPoints={config.boxPoints}
+                    executionMode={strategyExecutionMode}
+                    onToggleExecutionMode={handleToggleStrategyExecutionMode}
+                    onBoxPointsChange={(pts) => handleBoletaConfigPatch({ boxPoints: pts })}
+                    onToggleActive={handleToggleStrategyActive}
+                    onToggleHedge={handleToggleStrategyHedge}
+                    onResetPnl={handleResetStrategyPnl}
+                    onResetAllPnl={handleResetAllStrategiesPnl}
+                    onCloseStrategyPositions={handleCloseStrategyPositions}
+                    onCloseAllStrategiesPositions={handleCloseAllStrategiesPositions}
+                    onUpdateParams={handleUpdateStrategyParams}
+                    onOpenMasterSettings={() => setActiveTab('settings')}
+                  />
                 </div>
               </div>
             )}
