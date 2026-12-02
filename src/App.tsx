@@ -436,6 +436,8 @@ export default function App() {
   };
 
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => AuthService.getCurrentUser());
+  // Aba EAs: abre no modelo novo (AssetStrategyPanel em linhas com engrenagem); legado opcional
+  const [legacyEAsView, setLegacyEAsView] = useState<boolean>(false);
 
   // Resultado da migração da trava de horário. É ref porque o useState do `config` logo abaixo
 
@@ -5482,12 +5484,13 @@ export default function App() {
                       financialResult: Number.isFinite(posProfit) ? posProfit : 0,
                     };
                   } else {
+                    const posTsMs = pos.time ? (Number(pos.time) > 1e12 ? Number(pos.time) : Number(pos.time) * 1000) : Date.now();
                     const newOrd: TradeOrder = {
                       id: `mt5-${pos.ticket}`,
                       ticket: pos.ticket,
                       symbol: pos.symbol || chartSymbolFor(curActiveAsset),
-                      timestamp: pos.time ? pos.time * 1000 : Date.now(),
-                      timeStr: new Date(pos.time ? pos.time * 1000 : Date.now()).toLocaleTimeString(),
+                      timestamp: posTsMs,
+                      timeStr: new Date(posTsMs).toLocaleTimeString(),
                       type: pos.type,
                       role: String(pos.comment || '').toLowerCase().includes('pyr') ? 'PYRAMID' : 'MAIN',
                       entryPrice: saneOpen,
@@ -6392,12 +6395,13 @@ export default function App() {
                       financialResult: Number.isFinite(posProfit) ? posProfit : 0,
                     };
                   } else {
+                    const posTsMs = pos.time ? (Number(pos.time) > 1e12 ? Number(pos.time) : Number(pos.time) * 1000) : Date.now();
                     const newOrd: TradeOrder = {
                       id: `mt5-${pos.ticket}`,
                       ticket: pos.ticket,
                       symbol: pos.symbol || chartSymbolFor(curActiveAsset),
-                      timestamp: pos.time ? pos.time * 1000 : Date.now(),
-                      timeStr: new Date(pos.time ? pos.time * 1000 : Date.now()).toLocaleTimeString(),
+                      timestamp: posTsMs,
+                      timeStr: new Date(posTsMs).toLocaleTimeString(),
                       type: pos.type,
                       role: String(pos.comment || '').toLowerCase().includes('pyr') ? 'PYRAMID' : 'MAIN',
                       entryPrice: saneOpen,
@@ -9887,8 +9891,13 @@ export default function App() {
     const isReplayActive = Boolean(isReplaying || isReplayingRef.current || isSimulating);
     const currentSessionType: 'DEMO' | 'REPLAY' = isReplayActive ? 'REPLAY' : 'DEMO';
     const canHaveLivePositions = mt5State.status === 'CONNECTED' || isReplayActive;
+    const isRealMT5 = mt5State.status === 'CONNECTED' && !isReplayActive && currentSessionType === 'DEMO';
+    const mt5LivePositionsForAsset: Array<any> = isRealMT5 && Array.isArray(mt5State.positions)
+      ? mt5State.positions.filter((p: any) => isSymbolForAsset(p.symbol, asset))
+      : [];
 
     const sideBook = (type: 'BUY' | 'SELL'): HedgeSideBook => {
+      const mt5SidePos = isRealMT5 ? mt5LivePositionsForAsset.filter((p: any) => p.type === type) : [];
       const filled = canHaveLivePositions
         ? orders.filter((o) => {
           if (o.status !== 'OPEN' || o.type !== type || !isOrderForAsset(o, asset)) return false;
@@ -9908,6 +9917,37 @@ export default function App() {
       let livePts = 0;
       let liveBRL = 0;
       let partialBRL = 0;
+
+      // Quando conectado ao MT5 fora de replay e há posições vivas no terminal, elas são fonte soberana
+      // (evita boleta zerada quando o motor Python abre/piramida ordens direto no MT5).
+      if (isRealMT5 && mt5SidePos.length > 0) {
+        mt5SidePos.forEach((p: any) => {
+          const rc = Number(p.volume || 1);
+          const openP = Number(p.priceOpen ?? p.price_open ?? 0);
+          const curP = Number(p.priceCurrent ?? p.price_current ?? currentPrice);
+          const safeEntry = isPriceSaneForAsset(openP, asset) ? openP : (isPriceSaneForAsset(currentPrice, asset) ? currentPrice : asset.basePrice);
+          const safeCurPrice = isPriceSaneForAsset(curP, asset) ? curP : safeEntry;
+          ctros += rc;
+          avgNum += safeEntry * rc;
+          const pts = type === 'BUY' ? safeCurPrice - safeEntry : safeEntry - safeCurPrice;
+          const validPts = Number.isFinite(pts) ? pts : 0;
+          livePts += validPts;
+          const mt5Profit = Number(p.profit);
+          const brlVal = Number.isFinite(mt5Profit) ? mt5Profit : pointsToBRL(validPts, rc, asset);
+          liveBRL += Number.isFinite(brlVal) ? brlVal : 0;
+        });
+
+        return {
+          orders: mt5SidePos.length + pending,
+          filled: mt5SidePos.length,
+          pending,
+          contracts: ctros,
+          avgEntry: ctros > 0 ? avgNum / ctros : 0,
+          livePts: Number.isFinite(livePts) ? livePts : 0,
+          liveBRL: Number.isFinite(liveBRL) ? liveBRL : 0,
+          partialBRL: 0,
+        };
+      }
 
       filled.forEach((o) => {
         const rc = o.remainingContracts ?? o.contracts ?? 1;
@@ -9940,10 +9980,14 @@ export default function App() {
     // um novo replay ou com o retorno do mercado real (MT5 conectado).
     const isReplayOrPaper = isReplayActive || orders.some((o) => !o.isRealMT5 && isOrderForAsset(o, asset));
 
-    const isSameDayOrder = (ts?: number) => Boolean(ts && new Date(ts).toDateString() === new Date().toDateString());
+    const isSameDayOrder = (ts?: number) => {
+      if (!ts) return false;
+      const ms = Number(ts) > 1e12 ? Number(ts) : Number(ts) * 1000;
+      return new Date(ms).toDateString() === new Date().toDateString();
+    };
 
     const closed = orders.filter((o) => {
-      if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT' || !isOrderForAsset(o, asset)) return false;
+      if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT' || o.status === 'REJECTED' || !isOrderForAsset(o, asset)) return false;
       const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
       return oSess === currentSessionType && (isReplayOrPaper || (o.exitTimestamp ?? 0) >= sessionStartRef.current || isSameDayOrder(o.exitTimestamp));
     });
@@ -9960,7 +10004,7 @@ export default function App() {
     const sell = sideBook('SELL');
 
     const traded = orders.filter((o) => {
-      if (o.status === 'PENDING_LIMIT' || !isOrderForAsset(o, asset)) return false;
+      if (o.status === 'PENDING_LIMIT' || o.status === 'REJECTED' || !isOrderForAsset(o, asset)) return false;
       const oSess = o.session_type || (o.isRealMT5 ? 'DEMO' : 'REPLAY');
       return oSess === currentSessionType && (isReplayOrPaper || o.timestamp >= sessionStartRef.current || isSameDayOrder(o.timestamp));
     });
@@ -9969,15 +10013,44 @@ export default function App() {
     const localSellContractsToday = traded.filter((o) => o.type === 'SELL').reduce((a, o) => a + (o.contracts || 1), 0);
 
     // Quando conectado ao MetaTrader 5 SEM estar em replay:
-    // os contratos e o resultado são buscados do MT5. Se houver estatísticas por ativo, usamos do ativo corrente.
-    // Se a tela está em replay ativo ou contém ordens de replay, isola 100% os números locais iniciando em zero.
-    const isRealMT5 = mt5State.status === 'CONNECTED' && !isReplayActive && currentSessionType === 'DEMO';
+    // os contratos e o resultado são buscados do MT5 (dayStatsBySymbol → dayStats → deals de hoje).
     const statsBySym = (mt5State as any).dayStatsBySymbol;
     const isBitAsset = asset.id.includes('BTC') || asset.id.includes('BIT') || asset.prefixes.includes('BIT');
     const assetPrefix = isBitAsset ? 'BIT' : (asset.id || 'WIN').substring(0, 3).toUpperCase();
     const symStats = statsBySym
-      ? (statsBySym[assetPrefix] || (isBitAsset ? (statsBySym['BIT'] || statsBySym['BTCBR'] || statsBySym['BTC']) : undefined) || statsBySym[asset.id] || statsBySym[asset.primarySymbol])
+      ? (statsBySym[assetPrefix] || (isBitAsset ? (statsBySym['BIT'] || statsBySym['BTCBR'] || statsBySym['BTC']) : undefined) || statsBySym[asset.id] || statsBySym[asset.activeContract || ''] || statsBySym[asset.primarySymbol])
       : undefined;
+    const directDayStats = (mt5State.dayStats && (!mt5State.scriptSymbol || isSymbolForAsset(mt5State.scriptSymbol, asset)))
+      ? mt5State.dayStats
+      : undefined;
+
+    // Fallback direto sobre mt5State.deals de hoje caso dayStatsBySymbol ainda não tenha atualizado
+    const dealsFallback = (() => {
+      if (!isRealMT5 || !Array.isArray(mt5State.deals) || mt5State.deals.length === 0) return undefined;
+      const todayDeals = mt5State.deals.filter((d: any) => isSameDayOrder(d.time) && isSymbolForAsset(d.symbol, asset));
+      if (todayDeals.length === 0) return undefined;
+      let realizedProfitD = 0;
+      let realizedLossD = 0;
+      let buyVolD = 0;
+      let sellVolD = 0;
+      todayDeals.forEach((d: any) => {
+        const pnl = Number(d.profit || 0) + Number(d.commission || 0) + Number(d.swap || 0);
+        if (pnl >= 0) realizedProfitD += pnl;
+        else realizedLossD += pnl;
+        if (d.type === 'BUY') buyVolD += Number(d.volume || 0);
+        else if (d.type === 'SELL') sellVolD += Number(d.volume || 0);
+      });
+      return {
+        buyContractsToday: buyVolD,
+        sellContractsToday: sellVolD,
+        totalContractsToday: buyVolD + sellVolD,
+        realizedProfit: realizedProfitD,
+        realizedLoss: realizedLossD,
+        netRealized: realizedProfitD + realizedLossD,
+        dealsCount: todayDeals.length,
+      };
+    })();
+
     const fallbackAssetStats = {
       buyContractsToday: 0,
       sellContractsToday: 0,
@@ -9987,7 +10060,12 @@ export default function App() {
       netRealized: 0,
       dealsCount: 0,
     };
-    const mt5Stats = isRealMT5 ? (symStats || fallbackAssetStats) : undefined;
+    const pickedStats = (symStats && (symStats.dealsCount > 0 || symStats.totalContractsToday > 0))
+      ? symStats
+      : (directDayStats && (directDayStats.dealsCount > 0 || directDayStats.totalContractsToday > 0))
+        ? directDayStats
+        : (dealsFallback || symStats || directDayStats || fallbackAssetStats);
+    const mt5Stats = isRealMT5 ? pickedStats : undefined;
 
     const buyContractsToday = isReplayActive ? localBuyContractsToday : Math.max(mt5Stats?.buyContractsToday || 0, localBuyContractsToday);
     const sellContractsToday = isReplayActive ? localSellContractsToday : Math.max(mt5Stats?.sellContractsToday || 0, localSellContractsToday);
@@ -9998,7 +10076,7 @@ export default function App() {
         buyContractsToday + sellContractsToday
       );
 
-    const hasMt5Deals = Boolean(mt5Stats && mt5Stats.dealsCount > 0 && (mt5Stats.realizedProfit !== 0 || mt5Stats.realizedLoss !== 0));
+    const hasMt5Deals = Boolean(mt5Stats && mt5Stats.dealsCount > 0);
     const realizedProfit = hasMt5Deals ? (mt5Stats?.realizedProfit || 0) : localRealizedProfit;
     const realizedLoss = hasMt5Deals ? (mt5Stats?.realizedLoss || 0) : localRealizedLoss;
 
@@ -10019,7 +10097,7 @@ export default function App() {
       sellContractsToday: Number(sellContractsToday) || 0,
       contractsTodayTotal: Number(contractsTodayTotal) || 0,
     };
-  }, [orders, currentPrice, asset, mt5State.status, mt5State.dayStats, (mt5State as any).dayStatsBySymbol, mt5State.floatingProfit, isReplaying, isSimulating]);
+  }, [orders, currentPrice, asset, mt5State.status, mt5State.positions, mt5State.deals, mt5State.dayStats, (mt5State as any).dayStatsBySymbol, mt5State.scriptSymbol, mt5State.floatingProfit, isReplaying, isSimulating]);
 
 
 
@@ -10113,19 +10191,44 @@ export default function App() {
 
   const displayedAssetStrategies = React.useMemo(() => {
     const livePositions: Array<any> = Array.isArray(mt5State.positions) ? mt5State.positions : [];
-    const isSameDayOrder = (ts?: number) => Boolean(ts && new Date(ts).toDateString() === new Date().toDateString());
+    const liveDeals: Array<any> = Array.isArray(mt5State.deals) ? mt5State.deals : [];
+    const isLiveMt5Session = mt5State.status === 'CONNECTED' && !isReplaying && !isReplayingRef.current && !isSimulating;
+    const isSameDayOrder = (ts?: number) => {
+      if (!ts) return false;
+      const ms = Number(ts) > 1e12 ? Number(ts) : Number(ts) * 1000;
+      return new Date(ms).toDateString() === new Date().toDateString();
+    };
 
     return currentAssetStrategies.map((strat) => {
-      // 1. Ordens fechadas da estratégia no pregão de hoje
-      const closedOrdersForStrat = orders.filter((o) => {
-        if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') return false;
-        if (!isOrderForAsset(o, asset)) return false;
-        if (!isOrderMatchingStrategy(o.magicNumber, strat, activeAssetKey)) return false;
-        return isSameDayOrder(o.exitTimestamp || o.timestamp);
-      });
+      // 1. Ordens fechadas da estratégia no pregão de hoje:
+      //    Com MT5 conectado ao vivo, usa deals reais do MT5 (sobrevive ao F5 e captura ordens do motor Python 150101/150201/150301).
+      let closedPnl = 0;
+      let closedTrades = 0;
 
-      const closedPnl = closedOrdersForStrat.reduce((sum, o) => sum + (o.financialResult || 0), 0);
-      const closedTrades = closedOrdersForStrat.length;
+      const mt5DealsForStrat = isLiveMt5Session
+        ? liveDeals.filter((d) =>
+            isSameDayOrder(d.time) &&
+            isSymbolForAsset(d.symbol, asset) &&
+            isOrderMatchingStrategy(d.magic, strat, activeAssetKey)
+          )
+        : [];
+
+      if (mt5DealsForStrat.length > 0) {
+        closedPnl = mt5DealsForStrat.reduce(
+          (sum, d) => sum + Number(d.profit || 0) + Number(d.commission || 0) + Number(d.swap || 0),
+          0
+        );
+        closedTrades = mt5DealsForStrat.length;
+      } else {
+        const closedOrdersForStrat = orders.filter((o) => {
+          if (o.status === 'OPEN' || o.status === 'PENDING_LIMIT' || o.status === 'REJECTED') return false;
+          if (!isOrderForAsset(o, asset)) return false;
+          if (!isOrderMatchingStrategy(o.magicNumber, strat, activeAssetKey)) return false;
+          return isSameDayOrder(o.exitTimestamp || o.timestamp);
+        });
+        closedPnl = closedOrdersForStrat.reduce((sum, o) => sum + (o.financialResult || 0), 0);
+        closedTrades = closedOrdersForStrat.length;
+      }
 
       // 2. PnL Flutuante de posições abertas no momento
       let openPnl = 0;
@@ -10167,7 +10270,7 @@ export default function App() {
         trades: totalTrades,
       };
     });
-  }, [currentAssetStrategies, orders, mt5State.positions, mt5State.status, asset, activeAssetKey, currentPrice]);
+  }, [currentAssetStrategies, orders, mt5State.positions, mt5State.deals, mt5State.status, asset, activeAssetKey, currentPrice, isReplaying, isSimulating]);
 
 
 
@@ -11730,90 +11833,124 @@ ${lastReplay.source === 'REAL'
 
             {activeTab === 'eas' && (
               <div className="h-full w-full flex flex-col">
-                {/* Faixa de escopo: deixa dito que aqui moram os EAs direcionais e que o robô
-                    principal continua sendo trocado no gráfico, na caixa “Principal #magic”. */}
+                {/* Faixa de escopo: modelo NOVO em linhas por ativo (padrão) + alternância opcional para o painel legado */}
                 <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-1.5 border-b border-slate-800 bg-slate-950/70 text-[11px]">
                   <span className="flex items-center gap-2 min-w-0 text-slate-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                     <span className="truncate">
-                      <b className="text-slate-200">EAs direcionais</b> — compra (100001) e venda (100002),
-                      cada lado com a própria estratégia.
+                      <b className="text-slate-200">
+                        {legacyEAsView ? 'Painel Clássico (Legado) — Hedge Direcional' : 'Modelos, Hedge Direcional & EAs (Novo Modelo)'}
+                      </b>{' '}
+                      — compra (100001), venda (100002), robô principal e estratégias por ativo.
                     </span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('chart')}
-                    title="O robô principal do terminal (não é um EA) troca de estratégia no gráfico, na caixa “Principal”"
-                    className="flex items-center gap-1.5 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 font-semibold hover:bg-amber-500/20 transition-colors cursor-pointer shrink-0 max-w-[46%]"
-                  >
-                    <Activity className="w-3 h-3 shrink-0" />
-                    <span className="truncate">
-                      Principal #{config.magicNumber ?? 102030} · {activeStrategyName || 'sem estratégia'} · trocar no gráfico
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setLegacyEAsView((prev) => !prev)}
+                      className="px-2 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white text-[10px] font-semibold transition-colors cursor-pointer"
+                      title={legacyEAsView ? 'Voltar ao modelo novo em linhas (AssetStrategyPanel)' : 'Abrir painel clássico legado (DirectionalEAsPanel)'}
+                    >
+                      {legacyEAsView ? '← Voltar ao Novo Modelo' : 'Painel Clássico (Legado)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('chart')}
+                      title="Voltar ao gráfico Renko com a Boleta e o painel de estratégias"
+                      className="flex items-center gap-1.5 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 font-semibold hover:bg-amber-500/20 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Activity className="w-3 h-3 shrink-0" />
+                      <span className="truncate">
+                        Principal #{config.magicNumber ?? 102030} · {activeStrategyName || 'sem estratégia'} · gráfico
+                      </span>
+                    </button>
+                  </div>
                 </div>
-                <div className="flex-1 min-h-0">
-                  <DirectionalEAsPanel
-                    asset={asset}
-                    config={config}
-                    allStrategySnapshots={allStrategySnapshots}
-                    directionalSnapshots={
-                      directionalSnapshots || {
-                        buy: directionalRobots.buy.getSnapshot(),
-                        sell: directionalRobots.sell.getSnapshot(),
-                      }
-                    }
-                    onToggleRobot={handleToggleDirectionalRobot}
-                    onUpdateDirectionalConfig={(magic, patch) => {
-                      const targetRobot = allDirectionalRobotsRef.current?.[magic];
-                      if (!targetRobot) return;
-                      targetRobot.updateConfig(patch);
-                      // Atualiza imediatamente os SL e TP das ordens abertas no livro global/gráfico
-                      setOrders((prev) =>
-                        prev.map((o) => {
-                          if (o.status !== 'OPEN' || o.magicNumber !== magic) return o;
-                          const pos = targetRobot.positions.find((p) => p.id === o.id);
-                          if (!pos) return o;
-                          return {
-                            ...o,
-                            stopLoss: pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : o.stopLoss,
-                            takeProfit: pos.takeProfit && pos.takeProfit > 0 ? pos.takeProfit : o.takeProfit,
-                            isBreakevenActive: Boolean(pos.isBreakevenActive),
-                          };
-                        })
-                      );
-                      syncDirectionalSnapshots();
-                      try {
-                        saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
-                      } catch { }
-                    }}
-                    onChangeExecutionMode={(magic, mode) => {
-                      const targetRobot = allDirectionalRobotsRef.current?.[magic];
-                      if (!targetRobot) return;
-                      targetRobot.setExecutionMode(mode);
-                      syncDirectionalSnapshots();
-                      try {
-                        saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic, mode });
-                      } catch { }
-                    }}
-                    onResetBook={(magic) => {
-                      if (!allDirectionalRobotsRef.current) return;
-                      if (magic) {
-                        allDirectionalRobotsRef.current[magic]?.resetBook();
-                      } else {
-                        for (const r of Object.values(allDirectionalRobotsRef.current)) {
-                          r.resetBook();
+                <div className="flex-1 min-h-0 overflow-y-auto">
+                  {!legacyEAsView ? (
+                    <AssetStrategyPanel
+                      alwaysExpanded
+                      assetId={toAssetKey(asset.id)}
+                      assetLabel={asset.label}
+                      strategies={displayedAssetStrategies}
+                      allAssetStrategies={assetStrategies}
+                      onSelectAsset={handleSelectAsset}
+                      currentScaleLabel={renkoScaleLabel(config.boxPoints, asset)}
+                      currentBoxPoints={config.boxPoints}
+                      executionMode={strategyExecutionMode}
+                      onToggleExecutionMode={handleToggleStrategyExecutionMode}
+                      onBoxPointsChange={(pts) => handleBoletaConfigPatch({ boxPoints: pts })}
+                      onToggleActive={handleToggleStrategyActive}
+                      onToggleHedge={handleToggleStrategyHedge}
+                      onResetPnl={handleResetStrategyPnl}
+                      onResetAllPnl={handleResetAllStrategiesPnl}
+                      onCloseStrategyPositions={handleCloseStrategyPositions}
+                      onCloseAllStrategiesPositions={handleCloseAllStrategiesPositions}
+                      onUpdateParams={handleUpdateStrategyParams}
+                      onOpenMasterSettings={() => setActiveTab('settings')}
+                    />
+                  ) : (
+                    <DirectionalEAsPanel
+                      asset={asset}
+                      config={config}
+                      allStrategySnapshots={allStrategySnapshots}
+                      directionalSnapshots={
+                        directionalSnapshots || {
+                          buy: directionalRobots.buy.getSnapshot(),
+                          sell: directionalRobots.sell.getSnapshot(),
                         }
                       }
-                      setOrders((prev) =>
-                        prev.filter((o) => (magic ? o.magicNumber !== magic : !ALL_DIRECTIONAL_MAGICS.has(o.magicNumber || 0)))
-                      );
-                      syncDirectionalSnapshots();
-                      try {
-                        saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
-                      } catch { }
-                    }}
-                  />
+                      onToggleRobot={handleToggleDirectionalRobot}
+                      onUpdateDirectionalConfig={(magic, patch) => {
+                        const targetRobot = allDirectionalRobotsRef.current?.[magic];
+                        if (!targetRobot) return;
+                        targetRobot.updateConfig(patch);
+                        setOrders((prev) =>
+                          prev.map((o) => {
+                            if (o.status !== 'OPEN' || o.magicNumber !== magic) return o;
+                            const pos = targetRobot.positions.find((p) => p.id === o.id);
+                            if (!pos) return o;
+                            return {
+                              ...o,
+                              stopLoss: pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : o.stopLoss,
+                              takeProfit: pos.takeProfit && pos.takeProfit > 0 ? pos.takeProfit : o.takeProfit,
+                              isBreakevenActive: Boolean(pos.isBreakevenActive),
+                            };
+                          })
+                        );
+                        syncDirectionalSnapshots();
+                        try {
+                          saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
+                        } catch { }
+                      }}
+                      onChangeExecutionMode={(magic, mode) => {
+                        const targetRobot = allDirectionalRobotsRef.current?.[magic];
+                        if (!targetRobot) return;
+                        targetRobot.setExecutionMode(mode);
+                        syncDirectionalSnapshots();
+                        try {
+                          saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic, mode });
+                        } catch { }
+                      }}
+                      onResetBook={(magic) => {
+                        if (!allDirectionalRobotsRef.current) return;
+                        if (magic) {
+                          allDirectionalRobotsRef.current[magic]?.resetBook();
+                        } else {
+                          for (const r of Object.values(allDirectionalRobotsRef.current)) {
+                            r.resetBook();
+                          }
+                        }
+                        setOrders((prev) =>
+                          prev.filter((o) => (magic ? o.magicNumber !== magic : !ALL_DIRECTIONAL_MAGICS.has(o.magicNumber || 0)))
+                        );
+                        syncDirectionalSnapshots();
+                        try {
+                          saasChannelRef.current?.postMessage({ type: 'DIRECTIONAL_ROBOT_SYNC', magic });
+                        } catch { }
+                      }}
+                    />
+                  )}
                 </div>
               </div>
             )}

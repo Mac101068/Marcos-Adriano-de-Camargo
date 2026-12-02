@@ -57,6 +57,8 @@ interface AssetStrategyPanelProps {
   allAssetStrategies?: Record<AssetKey, AssetStrategyState[]>;
   /** Callback para alternar o gráfico entre WIN, WDO e BIT diretamente */
   onSelectAsset?: (id: AssetId) => void;
+  /** Quando true (ex: aba dedicada EAs), mantém o painel sempre expandido. */
+  alwaysExpanded?: boolean;
 }
 
 export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
@@ -78,14 +80,17 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
   onOpenMasterSettings,
   allAssetStrategies,
   onSelectAsset,
+  alwaysExpanded = false,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
+    if (alwaysExpanded) return false;
     try {
       return localStorage.getItem(`fluxo_strat_panel_collapsed_${assetId}`) === '1';
     } catch {
       return false;
     }
   });
+  const isCollapsed = alwaysExpanded ? false : collapsed;
 
   const [editingStrat, setEditingStrat] = useState<AssetStrategyState | null>(null);
   const [tempParams, setTempParams] = useState<StrategyCustomParams>({});
@@ -297,19 +302,21 @@ export const AssetStrategyPanel: React.FC<AssetStrategyPanelProps> = ({
           )}
 
           {/* Recolher / Expandir */}
-          <button
-            onClick={handleToggleCollapse}
-            className="flex items-center gap-1 text-[10px] font-semibold text-slate-400 hover:text-slate-200 transition-colors p-1 rounded hover:bg-slate-800/60 cursor-pointer"
-            title={collapsed ? 'Expandir estratégias' : 'Recolher estratégias'}
-          >
-            <span>{collapsed ? 'Expandir' : 'Recolher'}</span>
-            {collapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-          </button>
+          {!alwaysExpanded && (
+            <button
+              onClick={handleToggleCollapse}
+              className="flex items-center gap-1 text-[10px] font-semibold text-slate-400 hover:text-slate-200 transition-colors p-1 rounded hover:bg-slate-800/60 cursor-pointer"
+              title={isCollapsed ? 'Expandir estratégias' : 'Recolher estratégias'}
+            >
+              <span>{isCollapsed ? 'Expandir' : 'Recolher'}</span>
+              {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            </button>
+          )}
         </div>
       </div>
 
       {/* Tabela / Lista em Linhas de Modelos & Estratégias */}
-      {!collapsed && (
+      {!isCollapsed && (
         <div className="mt-2 pt-1 border-t border-slate-900 flex flex-col gap-1.5">
           {/* Cabeçalho da Tabela com Coluna de Parâmetros Operacionais */}
           <div className="hidden lg:grid grid-cols-12 gap-2 px-2.5 py-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider bg-slate-900/40 rounded border border-slate-800/40">
