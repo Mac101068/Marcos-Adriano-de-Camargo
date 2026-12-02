@@ -69,7 +69,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
         const q = searchQuery.toLowerCase().trim();
         const ticketStr = o.ticket ? o.ticket.toString() : '';
         const idStr = o.id.toLowerCase();
-        const reasonStr = o.triggerReason.toLowerCase();
+        const reasonStr = `${o.triggerReason} ${o.rejectReason || ''}`.toLowerCase();
         const timeStr = o.timeStr.toLowerCase();
         const statusStr = o.status.toLowerCase();
 
@@ -90,6 +90,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
       if (statusFilter === 'LOSS' && o.status !== 'CLOSED_LOSS') return false;
       if (statusFilter === 'PENDING' && o.status !== 'PENDING_LIMIT') return false;
       if (statusFilter === 'EXPIRED' && o.status !== 'EXPIRED_PULLBACK') return false;
+      if (statusFilter === 'REJECTED' && o.status !== 'REJECTED') return false;
       if (statusFilter === 'MANUAL' && o.status !== 'CLOSED_MANUAL') return false;
 
       // Filtro de Direção
@@ -196,6 +197,9 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
           </div>
           <div className="text-[10px] text-slate-500 mt-0.5">
             {summary.ordersExecuted} executadas ({summary.executionRate.toFixed(0)}%)
+            {(summary.ordersRejected || 0) > 0 && (
+              <span className="text-rose-400 font-semibold"> · {summary.ordersRejected} recusadas</span>
+            )}
           </div>
         </div>
 
@@ -315,6 +319,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
               <option value="PROFIT">Fechadas no Lucro (TP)</option>
               <option value="LOSS">Fechadas no Prejuízo (SL)</option>
               <option value="PENDING">Aguardando Reteste</option>
+              <option value="REJECTED">Recusadas (Ponte/MT5)</option>
               <option value="EXPIRED">Expiradas/Canceladas</option>
               <option value="MANUAL">Encerradas Manuais</option>
             </select>
@@ -389,6 +394,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                   const isOpen = order.status === 'OPEN';
                   const isPending = order.status === 'PENDING_LIMIT';
                   const isExpired = order.status === 'EXPIRED_PULLBACK';
+                  const isRejected = order.status === 'REJECTED';
 
                   let pts = order.pointsResult;
                   let fin = order.financialResult;
@@ -413,7 +419,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                       key={order.id}
                       onClick={() => setSelectedOrderForAudit(order)}
                       className={`hover:bg-slate-800/50 transition-colors cursor-pointer ${
-                        isOpen ? 'bg-neutral-500/5' : isPending ? 'bg-amber-500/5' : ''
+                        isRejected ? 'bg-rose-500/5' : isOpen ? 'bg-neutral-500/5' : isPending ? 'bg-amber-500/5' : ''
                       }`}
                     >
                       {/* Ticket & Horário */}
@@ -473,6 +479,8 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                           </span>
                         ) : isPending ? (
                           <span className="text-amber-400">Pendente</span>
+                        ) : isRejected ? (
+                          <span className="text-rose-400">Recusada</span>
                         ) : isExpired ? (
                           <span className="text-slate-500">-</span>
                         ) : (
@@ -508,7 +516,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                       {/* Resultado Pontos */}
                       <td
                         className={`py-2.5 px-3 text-right font-bold ${
-                          isPending || isExpired
+                          isPending || isExpired || isRejected
                             ? 'text-slate-500'
                             : isWin
                             ? 'text-emerald-400'
@@ -517,13 +525,13 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                             : 'text-slate-400'
                         }`}
                       >
-                        {isPending || isExpired ? '-' : `${(pts || 0) > 0 ? '+' : ''}${pts} pts`}
+                        {isPending || isExpired || isRejected ? '-' : `${(pts || 0) > 0 ? '+' : ''}${pts} pts`}
                       </td>
 
                       {/* Resultado Financeiro */}
                       <td
                         className={`py-2.5 px-3 text-right font-bold ${
-                          isPending || isExpired
+                          isPending || isExpired || isRejected
                             ? 'text-slate-500'
                             : isWin
                             ? 'text-emerald-400'
@@ -532,7 +540,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                             : 'text-slate-400'
                         }`}
                       >
-                        {isPending || isExpired
+                        {isPending || isExpired || isRejected
                           ? '-'
                           : `R$ ${(fin || 0) > 0 ? '+' : ''}${(fin || 0).toLocaleString('pt-BR', {
                               minimumFractionDigits: 2,
@@ -541,7 +549,9 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
 
                       {/* Gatilho */}
                       <td className="py-2.5 px-3 text-slate-400 text-[11px] max-w-[220px] truncate">
-                        <span title={order.triggerReason}>{order.triggerReason}</span>
+                        <span title={order.rejectReason ? `${order.triggerReason} | Recusa: ${order.rejectReason}` : order.triggerReason}>
+                          {order.rejectReason ? `${order.rejectReason}` : order.triggerReason}
+                        </span>
                       </td>
 
                       {/* Status */}
@@ -549,6 +559,14 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                         {order.status === 'PENDING_LIMIT' && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
                             RETESTE PENDENTE
+                          </span>
+                        )}
+                        {order.status === 'REJECTED' && (
+                          <span
+                            title={order.rejectReason || 'Ordem recusada pela ponte/MT5'}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                          >
+                            RECUSADA
                           </span>
                         )}
                         {order.status === 'EXPIRED_PULLBACK' && (
@@ -752,7 +770,7 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                     className={`absolute -left-[31px] top-0.5 w-3.5 h-3.5 rounded-full bg-slate-900 border-2 ${
                       selectedOrderForAudit.status === 'CLOSED_PROFIT'
                         ? 'border-emerald-400'
-                        : selectedOrderForAudit.status === 'CLOSED_LOSS'
+                        : selectedOrderForAudit.status === 'CLOSED_LOSS' || selectedOrderForAudit.status === 'REJECTED'
                         ? 'border-rose-400'
                         : selectedOrderForAudit.status === 'OPEN'
                         ? 'border-neutral-400 animate-pulse'
@@ -764,6 +782,8 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                       5. Liquidação & Status:{' '}
                       {selectedOrderForAudit.status === 'OPEN'
                         ? 'POSIÇÃO ABERTA EM ANDAMENTO'
+                        : selectedOrderForAudit.status === 'REJECTED'
+                        ? 'RECUSADA PELA PONTE / MT5'
                         : selectedOrderForAudit.status === 'CLOSED_PROFIT'
                         ? 'TAKE PROFIT ATINGIDO'
                         : selectedOrderForAudit.status === 'CLOSED_LOSS'
@@ -777,7 +797,9 @@ export const IntradayOrderAudit: React.FC<IntradayOrderAuditProps> = ({
                     </span>
                   </div>
                   <p className="text-slate-400 text-[11px] mt-0.5">
-                    {selectedOrderForAudit.status === 'OPEN'
+                    {selectedOrderForAudit.status === 'REJECTED'
+                      ? `Ordem não executada no MT5. Motivo: ${selectedOrderForAudit.rejectReason || 'não informado pela ponte'}.`
+                      : selectedOrderForAudit.status === 'OPEN'
                       ? `Preço atual do mercado: ${currentPrice} pts. Posição monitorada em tempo real.`
                       : selectedOrderForAudit.exitPrice
                       ? `Encerrada a ${selectedOrderForAudit.exitPrice} pts com resultado líquido final de R$ ${selectedOrderForAudit.financialResult?.toFixed(2)}.`

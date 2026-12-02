@@ -111,7 +111,8 @@ export interface OrderAuditEvent {
     | 'DAY_CLOSE_FORCED'
     // Robôs direcionais (hedge): o sinal do robô CONTRÁRIO fechou só as posições deste robô
     // (onCloseOpposite → CLOSE_POSITIONS com o magic do robô alvo). Ver directionalRobotService.
-    | 'OPPOSITE_ROBOT_SIGNAL';
+    | 'OPPOSITE_ROBOT_SIGNAL'
+    | 'ORDER_REJECTED';
   title: string;
   details: string;
   price?: number;
@@ -134,7 +135,8 @@ export interface TradeOrder {
   exitPrice?: number;
   exitTimestamp?: number;
   exitTimeStr?: string;
-  exitReason?: 'TAKE_PROFIT' | 'STOP_LOSS' | 'BREAKEVEN' | 'TRAILING_STOP' | 'MANUAL' | 'EXPIRED_PULLBACK' | 'FLIP_REVERSAL' | 'DAY_CLOSE' | 'FINANCIAL_LOCK' | 'OPPOSITE_ROBOT_SIGNAL';
+  exitReason?: 'TAKE_PROFIT' | 'STOP_LOSS' | 'BREAKEVEN' | 'TRAILING_STOP' | 'MANUAL' | 'EXPIRED_PULLBACK' | 'FLIP_REVERSAL' | 'DAY_CLOSE' | 'FINANCIAL_LOCK' | 'OPPOSITE_ROBOT_SIGNAL' | 'REJECTED';
+  rejectReason?: string;
   source?: 'ROBOT_EA' | 'MANUAL' | 'MT5_LIVE';
   magicNumber?: number;
   session_type?: 'DEMO' | 'REPLAY' | 'REAL';
@@ -151,7 +153,7 @@ export interface TradeOrder {
   lowestPriceSinceEntry?: number; // Para trailing stop em VENDA
   stopLoss: number;
   takeProfit: number;
-  status: 'PENDING_LIMIT' | 'OPEN' | 'CLOSED_PROFIT' | 'CLOSED_LOSS' | 'CLOSED_MANUAL' | 'EXPIRED_PULLBACK';
+  status: 'PENDING_LIMIT' | 'OPEN' | 'CLOSED_PROFIT' | 'CLOSED_LOSS' | 'CLOSED_MANUAL' | 'EXPIRED_PULLBACK' | 'REJECTED';
   limitPrice?: number;
   pendingBoxIndex?: number;
   pointsResult?: number;
@@ -166,6 +168,7 @@ export interface IntradayAuditSummary {
   ordersExecuted: number;
   ordersPending: number;
   ordersCancelledExpired: number;
+  ordersRejected?: number;
   ordersClosed: number;
   winningOrders: number;
   losingOrders: number;

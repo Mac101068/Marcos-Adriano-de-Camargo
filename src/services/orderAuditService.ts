@@ -193,8 +193,8 @@ export class OrderAuditService {
     const totalOrdersGenerated = orders.length;
     const ordersPending = orders.filter((o) => o.status === 'PENDING_LIMIT').length;
     const ordersCancelledExpired = orders.filter((o) => o.status === 'EXPIRED_PULLBACK').length;
-    const ordersOpen = orders.filter((o) => o.status === 'OPEN').length;
-    const ordersExecuted = totalOrdersGenerated - ordersPending - ordersCancelledExpired;
+    const ordersRejected = orders.filter((o) => o.status === 'REJECTED').length;
+    const ordersExecuted = totalOrdersGenerated - ordersPending - ordersCancelledExpired - ordersRejected;
 
     const closed = orders.filter((o) =>
       ['CLOSED_PROFIT', 'CLOSED_LOSS', 'CLOSED_MANUAL'].includes(o.status)
@@ -250,6 +250,7 @@ export class OrderAuditService {
       ordersExecuted,
       ordersPending,
       ordersCancelledExpired,
+      ordersRejected,
       ordersClosed: closed.length,
       winningOrders,
       losingOrders,
@@ -312,6 +313,7 @@ export class OrderAuditService {
         OPEN: 'ABERTO',
         PENDING_LIMIT: 'AGUARDANDO RETESTE',
         EXPIRED_PULLBACK: 'CANCELADA / EXPIRADA',
+        REJECTED: 'RECUSADA (PONTE/MT5)',
         CLOSED_PROFIT: 'TAKE PROFIT',
         CLOSED_LOSS: 'STOP LOSS',
         CLOSED_MANUAL: 'ENCERRAMENTO MANUAL',
@@ -359,7 +361,7 @@ export class OrderAuditService {
         formatPtBrPts(o.partialPoints),
         formatPtBrNum(o.partialFinancial),
         o.isBreakevenActive ? 'SIM' : 'NÃO',
-        cleanString(o.exitReason || (o.status === 'CLOSED_PROFIT' ? 'Take Profit' : o.status === 'CLOSED_LOSS' ? 'Stop Loss' : '')),
+        cleanString(o.rejectReason || o.exitReason || (o.status === 'CLOSED_PROFIT' ? 'Take Profit' : o.status === 'CLOSED_LOSS' ? 'Stop Loss' : '')),
         cleanString(o.triggerReason),
         `${auditEventCount} eventos registrados`,
       ].join(';');
@@ -396,6 +398,7 @@ export class OrderAuditService {
       `📋 RESUMO EXECUTIVO DO PREGÃO:`,
       `• Total de Ordens Geradas: ${summary.totalOrdersGenerated}`,
       `• Ordens Efetivamente Executadas: ${summary.ordersExecuted} (${summary.executionRate.toFixed(1)}% taxa de preenchimento)`,
+      `• Ordens Recusadas (Ponte/MT5): ${summary.ordersRejected || 0}`,
       `• Ordens Canceladas/Expiradas no Reteste: ${summary.ordersCancelledExpired}`,
       `• Posições Encerradas: ${summary.ordersClosed}`,
       `• Taxa de Acerto (Win Rate): ${summary.winRate.toFixed(1)}% (${summary.winningOrders}W / ${summary.losingOrders}L / ${summary.breakevenOrders}BE)`,

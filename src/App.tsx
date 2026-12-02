@@ -5771,7 +5771,45 @@ export default function App() {
               timestamp: Date.now(),
             });
 
-          } else if (payload.type === 'RISK_REJECT') {
+          } else if (payload.type === 'RISK_REJECT' || payload.type === 'ORDER_REJECTED') {
+            const rejReason = String(payload.data?.reason || payload.reason || 'motivo não informado');
+            const rejAction = payload.data?.action || 'ORDER_SEND';
+            const rejMagic = payload.data?.magic ? Number(payload.data.magic) : null;
+            const rejType = payload.data?.type as 'BUY' | 'SELL' | undefined;
+
+            if (payload.type === 'ORDER_REJECTED' || rejAction === 'ORDER_SEND') {
+              setOrders((prev) => {
+                let marked = false;
+                return prev.map((o) => {
+                  if (
+                    !marked &&
+                    (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') &&
+                    (!o.ticket || o.ticket < 1000000) &&
+                    (!rejType || o.type === rejType) &&
+                    (!rejMagic || Number(o.magicNumber) === rejMagic)
+                  ) {
+                    marked = true;
+                    const rejEvt = OrderAuditService.createEvent(
+                      'ORDER_REJECTED',
+                      'Ordem recusada pela ponte/MT5',
+                      rejReason,
+                      o.limitPrice || o.entryPrice,
+                      o.contracts
+                    );
+                    return {
+                      ...o,
+                      status: 'REJECTED' as const,
+                      exitReason: 'REJECTED' as const,
+                      rejectReason: rejReason,
+                      exitTimestamp: Date.now(),
+                      exitTimeStr: new Date().toTimeString().split(' ')[0],
+                      auditTrail: [...(o.auditTrail || []), rejEvt],
+                    };
+                  }
+                  return o;
+                });
+              });
+            }
 
             setLatestToast({
 
@@ -5781,7 +5819,7 @@ export default function App() {
 
               title: '⛔ ORDEM RECUSADA PELA PONTE',
 
-              description: `${payload.data?.reason || 'motivo não informado'} — as travas de risco do script .py bloquearam esta ordem.`,
+              description: `${rejReason} — a ponte/MT5 bloqueou ou rejeitou esta ordem.`,
 
               timestamp: Date.now(),
 
@@ -5796,6 +5834,7 @@ export default function App() {
             const resTicket = payload.data?.ticket ? Number(payload.data.ticket) : null;
             const resMagic = payload.data?.magic ? Number(payload.data.magic) : null;
             const resType = payload.data?.type;
+            const resReason = String(payload.data?.reason || 'motivo não informado pelo script');
 
             if (ok && resTicket && resTicket >= 1000000) {
               setOrders((prev) => {
@@ -5809,6 +5848,36 @@ export default function App() {
                           ...o,
                           ticket: resTicket,
                           isRealMT5: true,
+                        };
+                      }
+                    }
+                  }
+                  return o;
+                });
+              });
+            } else if (!ok) {
+              setOrders((prev) => {
+                let marked = false;
+                return prev.map((o) => {
+                  if (!marked && (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') && (!o.ticket || o.ticket < 1000000)) {
+                    if (!resType || o.type === resType) {
+                      if (!resMagic || Number(o.magicNumber) === resMagic) {
+                        marked = true;
+                        const rejEvt = OrderAuditService.createEvent(
+                          'ORDER_REJECTED',
+                          'Ordem não executada no MT5',
+                          resReason,
+                          o.limitPrice || o.entryPrice,
+                          o.contracts
+                        );
+                        return {
+                          ...o,
+                          status: 'REJECTED' as const,
+                          exitReason: 'REJECTED' as const,
+                          rejectReason: resReason,
+                          exitTimestamp: Date.now(),
+                          exitTimeStr: new Date().toTimeString().split(' ')[0],
+                          auditTrail: [...(o.auditTrail || []), rejEvt],
                         };
                       }
                     }
@@ -5830,7 +5899,7 @@ export default function App() {
 
                 ? `A ponte confirmou a entrada no terminal (Ticket ${payload.data?.ticket ?? ''}).`
 
-                : `${payload.data?.reason || 'motivo não informado pelo script'} — a ordem chegou à ponte, mas o MT5 não executou.`,
+                : `${resReason} — a ordem chegou à ponte, mas o MT5 não executou.`,
 
               timestamp: Date.now(),
 
@@ -6414,58 +6483,11 @@ export default function App() {
               timestamp: Date.now(),
             });
 
-          } else if (payload.type === 'ORDER_RESULT') {
-
-            const resTicket = payload.ticket ? Number(payload.ticket) : (payload.data?.ticket ? Number(payload.data.ticket) : null);
-            const resType = payload.orderType || payload.data?.type;
-            const resMagic = payload.magic ? Number(payload.magic) : (payload.data?.magic ? Number(payload.data.magic) : null);
-            if (resTicket && resTicket >= 1000000) {
-              setOrders((prev) => {
-                let linked = false;
-                return prev.map((o) => {
-                  if (!linked && (o.status === 'OPEN' || o.status === 'PENDING_LIMIT') && (!o.ticket || o.ticket < 1000000)) {
-                    if (!resType || o.type === resType) {
-                      if (!resMagic || Number(o.magicNumber) === resMagic) {
-                        linked = true;
-                        return {
-                          ...o,
-                          ticket: resTicket,
-                          isRealMT5: true,
-                        };
-                      }
-                    }
-                  }
-                  return o;
-                });
-              });
-            }
-
-            setLatestToast({
-
-              id: `mt5-ord-${Date.now()}`,
-
-              type: (payload.orderType || payload.data?.type) === 'BUY' ? 'BUY' : 'SELL',
-
-              chartOnly: true,
-
-              title: (payload.status === 'DONE' || payload.data?.ok) ? 'ORDEM EXECUTADA NO MT5' : 'ERRO NO ENVIO MT5',
-
-              description:
-
-                (payload.status === 'DONE' || payload.data?.ok)
-
-                  ? `Ticket #${resTicket || ''} executado a mercado no MetaTrader 5!`
-
-                  : 'Falha ao enviar ordem para o MT5. Verifique margem e conexão.',
-
-              timestamp: Date.now(),
-
-            });
-
           } else if (payload.type === 'SIGNAL_GENERATED') {
             const sym = String(payload.symbol || '');
             const data = payload.data || {};
             const assetKey: MultiRobotId = sym.includes('WDO') ? 'WDO' : (sym.includes('BIT') ? 'BIT' : 'WIN');
+            const signalAssetId = assetKey === 'BIT' ? 'BTCBR' : assetKey;
             setMultiRobotSignals((prev) => ({
               ...prev,
               [sym]: {
@@ -6479,10 +6501,12 @@ export default function App() {
               },
             }));
 
-            // Despacha o sinal gerado diretamente para os Robôs Hedge se for do ativo ativo ou do robô
+            // Despacha o sinal gerado diretamente para os Robôs Hedge SOMENTE quando o sinal
+            // pertence ao ativo atualmente focado nos robôs (evita enviar SL de WDO em WIN!).
             const sigType = data.signal as 'BUY' | 'SELL';
+            const isMatchingAsset = signalAssetId === activeAssetIdRef.current;
             const isOutsideTradingWindow = config.tradingHoursEnabled && !isWithinTradingWindow(Number(data.timestamp) || Date.now(), config);
-            if (sigType && data.price && !isReplayingRef.current && !isOutsideTradingWindow) {
+            if (isMatchingAsset && sigType && data.price && !isReplayingRef.current && !isOutsideTradingWindow) {
               const bRes = directionalRobots.buy.onSignal(sigType, Number(data.boxIndex) || 0, Number(data.price));
               const sRes = directionalRobots.sell.onSignal(sigType, Number(data.boxIndex) || 0, Number(data.price));
 
@@ -6515,6 +6539,14 @@ export default function App() {
               }
               syncDirectionalSnapshots();
 
+              // Piso seguro de Stop Loss por ativo (espelho de ASSET_MIN_STOPS no backend)
+              const minSlForSym = assetKey === 'WDO' ? 0.5 : (assetKey === 'BIT' ? 250 : 50);
+              const clampSlForSym = (rawSl?: number) => {
+                const v = Number(rawSl || 0);
+                if (v <= 0) return assetKey === 'WDO' ? 5 : (assetKey === 'BIT' ? 250 : 100);
+                return Math.max(v, minSlForSym);
+              };
+
               // Disparo imediato da ordem para a Demo XP se o robô direcional estiver ATIVO e em modo LIVE (e NUNCA durante replay)
               if (!isReplaying && !isReplayingRef.current && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                 if (sigType === 'BUY' && !directionalRobots.buy.paused && directionalRobots.buy.executionMode === 'LIVE' && bRes.intent) {
@@ -6523,10 +6555,10 @@ export default function App() {
                     symbol: sym || config.symbol || (asset.activeContract || asset.primarySymbol),
                     type: 'BUY',
                     contracts: bRes.intent.contracts || config.contracts || 1,
-                    sl: directionalRobots.buy.config.stopLossPoints || 100,
-                    tp: directionalRobots.buy.config.takeProfitPoints || 50,
+                    sl: clampSlForSym(directionalRobots.buy.config.stopLossPoints),
+                    tp: directionalRobots.buy.config.takeProfitPoints || (assetKey === 'WDO' ? 10 : 50),
                     magic: 100001,
-                    comment: `RCOMP_${sym}`.substring(0, 31),
+                    comment: `RCOMP_${sym}`.substring(0, 24),
                   }));
                 } else if (sigType === 'SELL' && !directionalRobots.sell.paused && directionalRobots.sell.executionMode === 'LIVE' && sRes.intent) {
                   wsRef.current.send(JSON.stringify({
@@ -6534,10 +6566,10 @@ export default function App() {
                     symbol: sym || config.symbol || (asset.activeContract || asset.primarySymbol),
                     type: 'SELL',
                     contracts: sRes.intent.contracts || config.contracts || 1,
-                    sl: directionalRobots.sell.config.stopLossPoints || 100,
-                    tp: directionalRobots.sell.config.takeProfitPoints || 50,
+                    sl: clampSlForSym(directionalRobots.sell.config.stopLossPoints),
+                    tp: directionalRobots.sell.config.takeProfitPoints || (assetKey === 'WDO' ? 10 : 50),
                     magic: 100002,
-                    comment: `RVEND_${sym}`.substring(0, 31),
+                    comment: `RVEND_${sym}`.substring(0, 24),
                   }));
                 }
 
