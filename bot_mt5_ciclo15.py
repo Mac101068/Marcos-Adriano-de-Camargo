@@ -131,6 +131,7 @@ STRATEGY_ENABLED = {
     204001: True, 204002: True, 204003: True,  # Reteste
     205001: True, 205002: True, 205003: True,  # Scalper 10R
     206001: True, 206002: True, 206003: True,  # Trend 10R
+    207001: True, 207002: False, 207003: False, # Absorção VWAP 15R (WIN ativo para validação DEMO)
     # Default é False se não listado
 }
 
@@ -948,6 +949,7 @@ ASSET_STRATEGY_MAGICS = (
     204001, 204002, 204003,  # Reteste (WIN, WDO, BIT)
     205001, 205002, 205003,  # Scalper 10R (WIN, WDO, BIT)
     206001, 206002, 206003,  # Trend 10R (WIN, WDO, BIT)
+    207001, 207002, 207003,  # Absorção VWAP 15R (WIN, WDO, BIT)
 )
 
 OPERATOR_MAGICS = (MANUAL_ORDER_MAGIC, 100001, 100002,
@@ -1956,6 +1958,13 @@ class RenkoFlowEngine:
         self.current_box = None
         self.cvd = 0.0
         self.regime_meter = RegimeMeter(REGIME_LOOKBACK_BOXES)
+        # VWAP causal da sessão + desvio padrão ponderado por volume (reinicia na virada de dia)
+        self._vwap_day = None
+        self._vwap_pv = 0.0
+        self._vwap_p2v = 0.0
+        self._vwap_vol = 0.0
+        self.vwap = 0.0
+        self.vwap_std = 0.0
 
     def init_engine(self, initial_price, timestamp):
         base_price = round(initial_price / self.tick_size) * self.tick_size
@@ -1997,6 +2006,23 @@ class RenkoFlowEngine:
         tick_delta = volume if aggressor == "BUY" else (-volume if aggressor == "SELL" else 0)
 
         self.cvd += tick_delta
+
+        # Atualiza VWAP causal e desvio padrão da sessão (sem look-ahead)
+        if price > 0 and volume > 0:
+            if timestamp and timestamp > 0:
+                day_key = int(timestamp // 86400000)
+                if self._vwap_day is not None and day_key != self._vwap_day:
+                    self._vwap_pv = 0.0
+                    self._vwap_p2v = 0.0
+                    self._vwap_vol = 0.0
+                self._vwap_day = day_key
+            self._vwap_vol += float(volume)
+            self._vwap_pv += float(price) * float(volume)
+            self._vwap_p2v += float(price) * float(price) * float(volume)
+            if self._vwap_vol > 0:
+                self.vwap = self._vwap_pv / self._vwap_vol
+                var_v = max(0.0, (self._vwap_p2v / self._vwap_vol) - (self.vwap * self.vwap))
+                self.vwap_std = var_v ** 0.5
 
 
 
@@ -2143,6 +2169,10 @@ class RenkoFlowEngine:
             "delta": curr["delta"],
 
             "cvd_at_close": self.cvd,
+
+            "vwap": round(self.vwap, 2),
+
+            "vwap_std": round(self.vwap_std, 2),
 
             "timestamp": timestamp
 
@@ -4014,6 +4044,159 @@ def get_or_create_varal_manager(sym):
     VARAL_MANAGERS[sym] = vmgr
     return vmgr
 
+
+# ==============================================================================
+# ESTRATÉGIA COMPLEMENTAR E6: ABSORÇÃO NAS BANDAS ±1,5σ DA VWAP -> RETORNO VWAP
+# Validada em IS+OOS nos 10 pregões reais WINZ26 15R (Magic 207001 isolado).
+# ==============================================================================
+VWAP_ABS_MAGIC_BY_ASSET = {"WIN": 207001, "WDO": 207002, "BIT": 207003}
+VWAP_ABS_MANAGERS = {}
+
+
+def avaliar_absorcao_vwap(
+    boxes,
+    box,
+    vwap,
+    vwap_std,
+    tick_time_msc=None,
+    tick_size=5.0,
+    sigma_min=1.5,
+    sl_points=100.0,
+    min_tp_points=100.0,
+    min_delta_abs=300.0,
+    delta_mult=1.3,
+    min_vwap_std=30.0,
+    start_hm="09:30",
+    end_hm="17:00",
+):
+    """Avalia reversão cirúrgica por absorção nas bandas ±sigma da VWAP (100% causal).
+
+    Retorna dicionário com sinal/níveis ou None se não houver absorção válida.
+    """
+    if not boxes or len(boxes) < 12 or not box:
+        return None
+    if vwap is None or vwap <= 0 or vwap_std is None or vwap_std < float(min_vwap_std):
+        return None
+
+    if tick_time_msc and tick_time_msc > 0:
+        hm = datetime.fromtimestamp(tick_time_msc / 1000).strftime("%H:%M")
+        if hm < start_hm or hm >= end_hm:
+            return None
+
+    prev_box = boxes[-2]
+    b_dir = box.get("direction")
+    prev_dir = prev_box.get("direction")
+    prev_close = float(prev_box.get("close", 0.0) or 0.0)
+    prev_delta = float(prev_box.get("delta", 0.0) or 0.0)
+    z_prev = (prev_close - float(vwap)) / float(vwap_std)
+
+    janela = boxes[-12:-2]
+    avg_abs_d = sum(abs(float(x.get("delta", 0.0) or 0.0)) for x in janela) / max(1, len(janela))
+    limiar_delta = max(float(min_delta_abs), avg_abs_d * float(delta_mult))
+
+    signal = None
+    if z_prev >= float(sigma_min) and prev_dir == "UP" and prev_delta >= limiar_delta and b_dir == "DOWN":
+        signal = "SELL"
+    elif z_prev <= -float(sigma_min) and prev_dir == "DOWN" and prev_delta <= -limiar_delta and b_dir == "UP":
+        signal = "BUY"
+
+    if not signal:
+        return None
+
+    ts = max(0.01, float(tick_size or 5.0))
+    b_open = float(box.get("open", 0.0) or 0.0)
+    b_close = float(box.get("close", 0.0) or 0.0)
+    lim_price = round(((b_open + b_close) / 2.0) / ts) * ts
+    dist_vwap = (float(vwap) - lim_price) if signal == "BUY" else (lim_price - float(vwap))
+    tp_pts = round(dist_vwap / ts) * ts
+    if tp_pts < float(min_tp_points):
+        return None
+
+    return {
+        "signal": signal,
+        "limit_price": lim_price,
+        "sl_points": float(sl_points),
+        "tp_points": float(tp_pts),
+        "vwap": round(float(vwap), 2),
+        "vwap_std": round(float(vwap_std), 2),
+        "z_prev": round(z_prev, 2),
+        "reason": f"ABS_VWAP_{signal} | z={z_prev:+.2f}s | prevΔ={prev_delta:+.0f} | TP={tp_pts:.0f}p",
+    }
+
+
+class MT5VwapAbsorptionManager:
+    """Executor isolado da estratégia E6 (Absorção VWAP 15R), com magic próprio e StoplossGuard."""
+
+    def __init__(self, symbol, contracts=1.0, magic_number=None):
+        ak = resolve_asset_key(symbol)
+        self.symbol = symbol
+        self.asset_key = ak
+        self.contracts = float(contracts)
+        self.magic_number = int(magic_number or VWAP_ABS_MAGIC_BY_ASSET.get(ak, 207001))
+        self.order_mgr = MT5OrderManager(symbol=symbol, contracts=self.contracts, magic_number=self.magic_number)
+        self.order_mgr.sl_points = 100.0
+        self.order_mgr.tp_points = 150.0
+        self.order_mgr.pyramid_entry_market_on_close = False
+
+    def evaluate_box(self, boxes, new_box, vwap, vwap_std, tick_time_msc=None):
+        spec = get_asset_spec(self.symbol)
+        return avaliar_absorcao_vwap(
+            boxes=boxes,
+            box=new_box,
+            vwap=vwap,
+            vwap_std=vwap_std,
+            tick_time_msc=tick_time_msc,
+            tick_size=float(spec.get("tick_size", 5.0)),
+            sigma_min=1.5,
+            sl_points=100.0,
+            min_tp_points=100.0,
+        )
+
+    def on_box_closed(self, boxes, new_box, vwap, vwap_std, tick_time_msc=None, can_execute=False):
+        """Avalia absorção VWAP no box fechado; só envia ordem se magic ativo e can_execute=True."""
+        self.order_mgr.check_and_clean_expired_pending(new_box.get("index", 0))
+        if not STRATEGY_ENABLED.get(self.magic_number, False):
+            return None, False, 0
+
+        sig = self.evaluate_box(boxes, new_box, vwap, vwap_std, tick_time_msc=tick_time_msc)
+        if not sig:
+            return None, False, 0
+
+        if not can_execute:
+            return sig, False, 0
+
+        # Isolamento estrito: não abre nova entrada se já houver posição aberta do magic 207001
+        positions = mt5.positions_get(symbol=self.symbol)
+        own_pos = [p for p in (positions or []) if int(getattr(p, "magic", 0)) == self.magic_number]
+        if own_pos:
+            return sig, False, 0
+
+        # Força BOX_50_LIMIT para esta estratégia e audita com magic 207001
+        prev_pet = PYRAMID_ENTRY_TYPE
+        try:
+            globals()["PYRAMID_ENTRY_TYPE"] = "BOX_50_LIMIT"
+            ok, ticket, _lim = self.order_mgr.place_pyramid_limit_order(
+                sig["signal"],
+                new_box,
+                comment=f"ABS_VWAP_{new_box.get('index', '')}",
+                volume=self.contracts,
+                sl_points=sig["sl_points"],
+                tp_points=sig["tp_points"],
+                tick_time_msc=tick_time_msc,
+            )
+        finally:
+            globals()["PYRAMID_ENTRY_TYPE"] = prev_pet
+
+        return sig, ok, ticket
+
+
+def get_or_create_vwap_abs_manager(sym):
+    if sym in VWAP_ABS_MANAGERS:
+        return VWAP_ABS_MANAGERS[sym]
+    vmgr = MT5VwapAbsorptionManager(sym)
+    VWAP_ABS_MANAGERS[sym] = vmgr
+    return vmgr
+
 def get_asset_spec(sym):
     sym_u = str(sym).upper()
     for k, v in SUPPORTED_ASSETS.items():
@@ -5292,6 +5475,23 @@ async def ws_handler(websocket):
                 await send_account_info(websocket)
                 continue
 
+            if action == "TOGGLE_STRATEGY_MAGIC":
+                if REQUIRE_AUTH and not state.get("authenticated"):
+                    continue
+                try:
+                    t_magic = int(data.get("magic"))
+                    t_enabled = bool(data.get("enabled"))
+                except (TypeError, ValueError):
+                    continue
+                STRATEGY_ENABLED[t_magic] = t_enabled
+                print(f"🎛️ [ESTRATÉGIA #{t_magic}] {'ATIVADA' if t_enabled else 'PAUSADA'} pela interface.", flush=True)
+                await broadcast_to_web({
+                    "type": "STRATEGY_MAGIC_STATE",
+                    "magic": t_magic,
+                    "enabled": t_enabled,
+                })
+                continue
+
 
 
             if action in TRADE_ACTIONS:
@@ -6332,6 +6532,38 @@ async def mt5_stream_loop():
                                     varal_mgr.on_box_signal(box_dir, new_box["close"], tick_time_msc=ts_msc)
                             except Exception as _varal_exc:
                                 print(f"[AVISO] Falha ao acionar varal para {s}: {_varal_exc}", flush=True)
+
+                            # ESTRATÉGIA COMPLEMENTAR E6: ABSORÇÃO NAS BANDAS ±1,5σ DA VWAP (Magic 207001 - WIN)
+                            try:
+                                if resolve_asset_key(s) == "WIN":
+                                    abs_mgr = get_or_create_vwap_abs_manager(s)
+                                    can_exec_abs = (
+                                        (not ordens_bloqueadas())
+                                        and (BRIDGE_ARMED or any(client_state(c).get("armed", False) for c in CONNECTED_CLIENTS))
+                                    )
+                                    abs_sig, abs_ok, abs_tk = abs_mgr.on_box_closed(
+                                        eng.boxes, new_box, eng.vwap, eng.vwap_std,
+                                        tick_time_msc=ts_msc, can_execute=can_exec_abs
+                                    )
+                                    if abs_sig:
+                                        print(f" 🧲 [ABSORÇÃO VWAP #{abs_mgr.magic_number} [{s}]] {abs_sig['reason']} | enviada={abs_ok} ticket={abs_tk}", flush=True)
+                                        await broadcast_to_web({
+                                            "type": "SIGNAL_GENERATED",
+                                            "symbol": s,
+                                            "data": {
+                                                "signal": abs_sig["signal"],
+                                                "reason": abs_sig["reason"],
+                                                "strategy": "ABSORCAO_VWAP",
+                                                "magic": abs_mgr.magic_number,
+                                                "boxIndex": new_box["index"],
+                                                "price": abs_sig["limit_price"],
+                                                "tpPoints": abs_sig["tp_points"],
+                                                "slPoints": abs_sig["sl_points"],
+                                                "timestamp": ts_msc,
+                                            }
+                                        })
+                            except Exception as _abs_exc:
+                                print(f"[AVISO] Falha na estratégia Absorção VWAP para {s}: {_abs_exc}", flush=True)
 
                             if signal:
                                 print(f" ⚡ SINAL GERADO [{s}]: {signal} ({reason})", flush=True)

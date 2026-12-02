@@ -532,6 +532,50 @@ ponte.mt5 = _Mt5ComDeals([
 ok_g4, _ = mgr_guard.check_stoploss_guard(now_ts=agora_ts)
 checar("ganho após 2 stops zera sequência e libera", ok_g4, True)
 
+print("\n=== I. Estratégia E6 Absorção VWAP 15R (magic 207001 isolado) ===")
+
+# Monta histórico sintético de 12 boxes: 10 boxes equilibrados + box[-2] esticado +2.0σ com delta forte + box[-1] virando DOWN
+ts_1030 = int(datetime.now().replace(hour=10, minute=30, second=0, microsecond=0).timestamp() * 1000)
+ts_0910 = int(datetime.now().replace(hour=9, minute=10, second=0, microsecond=0).timestamp() * 1000)
+vwap_ref = 130000.0
+std_ref = 150.0  # +1.5σ = 130225
+boxes_abs = [
+    {"index": idx, "direction": "UP", "open": 130000.0, "close": 130075.0, "delta": 200.0}
+    for idx in range(10)
+]
+boxes_abs.append({"index": 10, "direction": "UP", "open": 130250.0, "close": 130325.0, "delta": 600.0})  # z=+2.17σ, delta forte
+boxes_abs.append({"index": 11, "direction": "DOWN", "open": 130250.0, "close": 130175.0, "delta": -250.0})
+
+sig_abs = ponte.avaliar_absorcao_vwap(boxes_abs, boxes_abs[-1], vwap_ref, std_ref, tick_time_msc=ts_1030, tick_size=5.0)
+checar("absorção de topo acima de +1,5σ dispara SELL com alvo na VWAP",
+       sig_abs is not None and sig_abs["signal"] == "SELL" and sig_abs["sl_points"] == 100.0 and sig_abs["tp_points"] >= 100.0,
+       True)
+sig_cedo = ponte.avaliar_absorcao_vwap(boxes_abs, boxes_abs[-1], vwap_ref, std_ref, tick_time_msc=ts_0910, tick_size=5.0)
+checar("absorção VWAP não dispara antes das 09:30", sig_cedo is None, True)
+
+# Execução isolada com magic 207001 e stub vivo (respeitando can_execute=False vs True)
+stub_abs = _Mt5Vivo([])
+stub_abs_tick = _Tick()
+stub_abs_tick.bid = 130175.0
+stub_abs_tick.ask = 130180.0
+stub_abs.symbol_info_tick = lambda *_a, **_kw: stub_abs_tick
+ponte.mt5 = stub_abs
+abs_mgr = ponte.MT5VwapAbsorptionManager(SIMBOLO, contracts=1.0, magic_number=207001)
+
+sig_blk, ok_blk, _ = abs_mgr.on_box_closed(boxes_abs, boxes_abs[-1], vwap_ref, std_ref, tick_time_msc=ts_1030, can_execute=False)
+checar("com can_execute=False (trava ligada), detecta sinal mas NÃO envia ordem",
+       sig_blk is not None and not ok_blk and stub_abs.last_request is None, True)
+
+sig_go, ok_go, tk_go = abs_mgr.on_box_closed(boxes_abs, boxes_abs[-1], vwap_ref, std_ref, tick_time_msc=ts_1030, can_execute=True)
+checar("com can_execute=True, envia SELL_LIMIT em 50% do box com magic=207001",
+       ok_go and tk_go == 777
+       and stub_abs.last_request.get("magic") == 207001
+       and stub_abs.last_request.get("type") == stub_abs.ORDER_TYPE_SELL_LIMIT
+       and stub_abs.last_request.get("price") == 130210.0,
+       True)
+linhas_abs = [r for r in ler_ordens() if r["magic"] == "207001" and r["executada"] == "1"]
+checar("execução da Absorção VWAP grava linha auditável com magic=207001", len(linhas_abs), 1)
+
 print("\n=== D. Fiação: os ganchos estão nos caminhos que importam ===")
 
 fonte_bot = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_mt5_ciclo15.py"),
