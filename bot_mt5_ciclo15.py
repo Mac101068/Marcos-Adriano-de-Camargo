@@ -41,6 +41,8 @@ import secrets
 
 import asyncio
 
+import unicodedata
+
 import contratos_b3
 
 
@@ -333,6 +335,56 @@ MAGIC_HARD_CAPS = {
         "default_max_loss_pts": 100.0,  # Fallback caso o ativo não esteja listado
     }
 }
+
+def sanitize_mt5_comment(text: str, max_len: int = 24) -> str:
+    """Sanitiza o comentário de ordem para a biblioteca Python MetaTrader5.
+
+    Medido em 02/12/2026 na XPMT5-DEMO: `mt5.order_send` / `mt5.order_check` rejeitam
+    comentários com 30+ caracteres (ou acentos multi-byte) devolvendo `None` e
+    `mt5.last_error() == (-2, 'Invalid "comment" argument')`. Truncar em 24 chars
+    ASCII elimina integralmente essa falha silenciosa.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return "FLOW"
+    ascii_only = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+    cleaned = "".join(ch if 32 <= ord(ch) <= 126 else " " for ch in ascii_only).strip()
+    cleaned = " ".join(cleaned.split())
+    return (cleaned or "FLOW")[:max_len]
+
+
+def normalize_symbol_price(price: float, sym_info) -> float:
+    """Arredonda um preço estritamente ao tick_size e digits do ativo no MT5."""
+    val = float(price or 0.0)
+    if val <= 0.0 or sym_info is None:
+        return val
+    tick_size = getattr(sym_info, "trade_tick_size", 0.0) or 0.0
+    digits = int(getattr(sym_info, "digits", 0) or 0)
+    if tick_size > 0:
+        val = round(val / tick_size) * tick_size
+    return round(val, digits)
+
+
+def get_symbol_pending_time_type(symbol: str) -> int:
+    """Resolve `type_time` aceito pela corretora para ordens pendentes (`TRADE_ACTION_PENDING`).
+
+    Na B3 (XPMT5-DEMO), WIN/WDO/BIT possuem `expiration_mode = 2` (`SYMBOL_EXPIRATION_DAY`
+    apenas); enviar `ORDER_TIME_GTC` devolve `10022 Invalid expiration`.
+    """
+    day_flag = getattr(mt5, "SYMBOL_EXPIRATION_DAY", 2)
+    gtc_flag = getattr(mt5, "SYMBOL_EXPIRATION_GTC", 1)
+    order_day = getattr(mt5, "ORDER_TIME_DAY", 1)
+    order_gtc = getattr(mt5, "ORDER_TIME_GTC", 0)
+    sym_info = mt5.symbol_info(symbol)
+    if not sym_info:
+        return order_day
+    exp_mode = int(getattr(sym_info, "expiration_mode", 0) or 0)
+    if exp_mode & day_flag:
+        return order_day
+    if exp_mode & gtc_flag:
+        return order_gtc
+    return order_day
+
 
 def get_symbol_filling_mode(symbol: str) -> int:
     """Obtém o filling mode suportado pela corretora para o ativo."""
@@ -1379,7 +1431,7 @@ def check_trade_allowed(state, data, action):
         order_magic_int = None
 
     is_manual_boleta = (order_magic_int == MANUAL_ORDER_MAGIC or comment.startswith(("WEB_", "Manual")))
-    if "_BOX" in comment or REPLAY_MODE:
+    if action in ENTRY_ACTIONS and "_BOX" in comment:
         return False, f"ordem de simulação/replay bloqueada contra envio ao vivo (comment={comment})"
     is_operator_order = (
         is_manual_boleta
@@ -1387,7 +1439,7 @@ def check_trade_allowed(state, data, action):
         or (order_magic_int is not None and order_magic_int in OPERATOR_MAGICS)
     )
 
-    if action in ENTRY_ACTIONS and ordens_bloqueadas() and not is_manual_boleta:
+    if action in ENTRY_ACTIONS and ordens_bloqueadas() and (REPLAY_MODE or not is_manual_boleta):
 
         return False, ("ponte com TRAVA DE EXECUÇÃO ativa (" + ("ORDERS_BLOCKED=1" if ORDERS_BLOCKED else "MODO REPLAY ligado na tela") + "): nenhuma ordem de "
                        "ENTRADA sai, armada ou não. Saídas (parcial, stop, zeragem) seguem LIBERADAS "
@@ -2343,6 +2395,9 @@ class MT5OrderManager:
             return mt5.ORDER_FILLING_FOK
         return mt5.ORDER_FILLING_RETURN
 
+    def get_pending_time_type(self):
+        return get_symbol_pending_time_type(self.symbol)
+
 
 
     def calculate_pullback_price(self, signal, box):
@@ -2517,302 +2572,263 @@ class MT5OrderManager:
 
 
     def place_pullback_limit_order(self, signal, box, comment="", tick_time_msc=None):
-
         can_trade, _ = self.check_schedule(tick_time_msc=tick_time_msc)
-
+        box_idx = box.get("index", "") if isinstance(box, dict) else ""
+        preco_box = box.get("close") if isinstance(box, dict) else None
         if not can_trade:
-
+            self._audit_ordem("LIMIT_PULLBACK", signal, self.contracts, preco_box, None, None, None, None,
+                              False, "BLOQUEADO_POR_HORARIO", box_idx, STOP_LOSS_POINTS, TAKE_PROFIT_POINTS)
             return False, 0, 0.0
 
-
-
-        limit_price = self.calculate_pullback_price(signal, box)
-
-        point = mt5.symbol_info(self.symbol).point
-
-
-
-        if signal == "BUY":
-
-            order_type = mt5.ORDER_TYPE_BUY_LIMIT
-
-            sl_price = limit_price - (STOP_LOSS_POINTS * point)
-
-            tp_price = limit_price + (TAKE_PROFIT_POINTS * point)
-
-        else:
-
-            order_type = mt5.ORDER_TYPE_SELL_LIMIT
-
-            sl_price = limit_price + (STOP_LOSS_POINTS * point)
-
-            tp_price = limit_price - (TAKE_PROFIT_POINTS * point)
-
-
-
-        order_tag = f"{ORDER_COMMENT} {signal[:1]}#{box['index']}"[:31]
-
-
-
-        request = {
-
-            "action": mt5.TRADE_ACTION_PENDING,
-
-            "symbol": self.symbol,
-
-            "volume": self.contracts,
-
-            "type": order_type,
-
-            "price": limit_price,
-
-            "sl": sl_price,
-
-            "tp": tp_price,
-
-            "deviation": 20,
-
-            "magic": self.magic_number,
-
-            "comment": order_tag,
-
-            "type_time": mt5.ORDER_TIME_GTC,
-
-            "type_filling": self.get_filling_mode(),
-
-        }
-
-
-
-        res = mt5.order_send(request)
-
-        if not res or res.retcode != mt5.TRADE_RETCODE_DONE:
-            ret_c = getattr(res, "retcode", None)
-            ret_desc = getattr(res, "comment", "sem resposta")
-            print(f"[ERRO MT5 PENDENTE] RetCode={ret_c}, Desc={ret_desc}")
-            return False, 0, limit_price
-
-
-
-        ticket = res.order
-
-        print(f"✅ ORDEM LIMITADA POSICIONADA NO BOOK! Ticket #{ticket}")
-
-        self.pending_orders.append({
-
-            "ticket": ticket,
-
-            "signal": signal,
-
-            "limit_price": limit_price,
-
-            "box_index": box["index"]
-
-        })
-
-        return True, ticket, limit_price
-
-
-
-    def calculate_pyramid_entry_level(self, signal, box):
-
-        if PYRAMID_ENTRY_TYPE == "BOX_50_LIMIT":
-
-            return (box["open"] + box["close"]) / 2.0
-
-        if PYRAMID_ENTRY_TYPE == "BOX_OPEN_LIMIT":
-
-            return box["open"]
-
-        return box["close"]
-
-
-
-    def place_pyramid_limit_order(self, signal, box, comment="", volume=None, sl_points=0, tp_points=0, tick_time_msc=None, signal_time=None):
-
-        can_trade, _ = self.check_schedule(tick_time_msc=tick_time_msc)
-
-        if not can_trade:
-
-            return False, 0, 0.0
-
-
-
-        sym_info = mt5.symbol_info(self.symbol)
-
-        tick = mt5.symbol_info_tick(self.symbol)
-
-        if not sym_info or not tick:
-
-            return False, 0, 0.0
-
-
-
-        point = sym_info.point
-
-        use_volume = float(volume) if volume is not None else self.contracts
-
-        limit_price = self.calculate_pyramid_entry_level(signal, box)
-
-        market_price = tick.ask if signal == "BUY" else tick.bid
-
-
-
-        if (signal == "BUY" and limit_price >= market_price) or (signal == "SELL" and limit_price <= market_price):
-
-            print(f"[LIMIT PIRÂMIDE] Nível {limit_price:.1f} já foi alcançado por {signal}, então a limitada não foi enviada.")
-
-            return False, 0, limit_price
-
-
-
-        order_type = mt5.ORDER_TYPE_BUY_LIMIT if signal == "BUY" else mt5.ORDER_TYPE_SELL_LIMIT
-
-        sl_price = 0.0
-
-        tp_price = 0.0
-
-        if sl_points > 0:
-
-            sl_price = limit_price - (sl_points * point) if signal == "BUY" else limit_price + (sl_points * point)
-
-        if tp_points > 0:
-
-            tp_price = limit_price + (tp_points * point) if signal == "BUY" else limit_price - (tp_points * point)
-
-
-
-        order_tag = str(comment or "FLOW")[:24]
-
-        request = {
-
-            "action": mt5.TRADE_ACTION_PENDING,
-
-            "symbol": self.symbol,
-
-            "volume": use_volume,
-
-            "type": order_type,
-
-            "price": limit_price,
-
-            "sl": sl_price,
-
-            "tp": tp_price,
-
-            "deviation": 20,
-
-            "magic": self.magic_number,
-
-            "comment": order_tag,
-
-            "type_time": mt5.ORDER_TIME_GTC,
-
-            "type_filling": self.get_filling_mode(),
-
-        }
-
-
-
-        res = mt5.order_send(request)
-
-        if not res or res.retcode != mt5.TRADE_RETCODE_DONE:
-            ret_c = getattr(res, "retcode", None)
-            ret_desc = getattr(res, "comment", "sem resposta")
-            print(f"[ERRO MT5 LIMIT PIRÂMIDE] RetCode={ret_c}, Desc={ret_desc}")
-            return False, 0, limit_price
-
-
-
-        self.pending_orders.append({
-
-            "ticket": res.order,
-
-            "signal": signal,
-
-            "limit_price": limit_price,
-
-            "box_index": box["index"]
-
-        })
-
-        return True, res.order, limit_price
-
-
-
-    def place_websocket_limit_order(self, signal, limit_price, comment="", volume=None, sl_points=0, tp_points=0, magic=None, tick_time_msc=None):
-
-        is_manual_cmd = (magic == MANUAL_ORDER_MAGIC or str(comment or "").startswith(("WEB_", "Manual")))
-        if not is_manual_cmd:
-            can_trade, _ = self.check_schedule(tick_time_msc=tick_time_msc)
-            if not can_trade or limit_price <= 0:
-                return False, 0
-        elif limit_price <= 0:
-            return False, 0
-
-
-
+        mt5.symbol_select(self.symbol, True)
         sym_info = mt5.symbol_info(self.symbol)
         if not sym_info:
+            self._audit_ordem("LIMIT_PULLBACK", signal, self.contracts, preco_box, None, None, None, None,
+                              False, f"SIMBOLO_INEXISTENTE | {self.symbol}", box_idx, STOP_LOSS_POINTS, TAKE_PROFIT_POINTS)
+            return False, 0, 0.0
+
+        limit_price = normalize_symbol_price(self.calculate_pullback_price(signal, box), sym_info)
+        if signal == "BUY":
+            order_type = mt5.ORDER_TYPE_BUY_LIMIT
+            sl_price = normalize_symbol_price(limit_price - float(STOP_LOSS_POINTS), sym_info) if STOP_LOSS_POINTS > 0 else 0.0
+            tp_price = normalize_symbol_price(limit_price + float(TAKE_PROFIT_POINTS), sym_info) if TAKE_PROFIT_POINTS > 0 else 0.0
+        else:
+            order_type = mt5.ORDER_TYPE_SELL_LIMIT
+            sl_price = normalize_symbol_price(limit_price + float(STOP_LOSS_POINTS), sym_info) if STOP_LOSS_POINTS > 0 else 0.0
+            tp_price = normalize_symbol_price(limit_price - float(TAKE_PROFIT_POINTS), sym_info) if TAKE_PROFIT_POINTS > 0 else 0.0
+
+        order_tag = sanitize_mt5_comment(f"{ORDER_COMMENT} {signal[:1]}#{box_idx}")
+
+        request = {
+            "action": mt5.TRADE_ACTION_PENDING,
+            "symbol": self.symbol,
+            "volume": float(self.contracts),
+            "type": order_type,
+            "price": float(limit_price),
+            "sl": float(sl_price),
+            "tp": float(tp_price),
+            "deviation": 20,
+            "magic": int(self.magic_number),
+            "comment": order_tag,
+            "type_time": self.get_pending_time_type(),
+            "type_filling": self.get_filling_mode(),
+        }
+
+        res = mt5.order_send(request)
+        if res is None:
+            err_code, err_desc = mt5.last_error()
+            motivo = f"MT5_SEM_RESPOSTA | last_error={err_code} ({err_desc})"
+            print(f"[ERRO MT5 PENDENTE] RetCode=None, last_error={err_code} ({err_desc}) | Request: {request}", flush=True)
+            self._audit_ordem("LIMIT_PULLBACK", signal, self.contracts, preco_box, limit_price, None, None,
+                              err_code, False, motivo, box_idx, STOP_LOSS_POINTS, TAKE_PROFIT_POINTS)
+            return False, 0, limit_price
+
+        if res.retcode != mt5.TRADE_RETCODE_DONE:
+            ret_c = getattr(res, "retcode", None)
+            ret_desc = getattr(res, "comment", "sem resposta")
+            print(f"[ERRO MT5 PENDENTE] RetCode={ret_c}, Desc={ret_desc}", flush=True)
+            self._audit_ordem("LIMIT_PULLBACK", signal, self.contracts, preco_box, limit_price, None, None,
+                              ret_c, False, f"REJEITADO_CORRETORA | {ret_desc}", box_idx,
+                              STOP_LOSS_POINTS, TAKE_PROFIT_POINTS, res=res)
+            return False, 0, limit_price
+
+        ticket = res.order
+        print(f"✅ ORDEM LIMITADA POSICIONADA NO BOOK! Ticket #{ticket}", flush=True)
+        self._audit_ordem("LIMIT_PULLBACK", signal, self.contracts, preco_box, limit_price, limit_price, ticket,
+                          res.retcode, True, "LIMIT_PULLBACK_ACCEPTED", box_idx,
+                          STOP_LOSS_POINTS, TAKE_PROFIT_POINTS, res=res, open_price=limit_price)
+        self.pending_orders.append({
+            "ticket": ticket,
+            "signal": signal,
+            "limit_price": limit_price,
+            "box_index": box_idx,
+        })
+        return True, ticket, limit_price
+
+    def calculate_pyramid_entry_level(self, signal, box):
+        if PYRAMID_ENTRY_TYPE == "BOX_50_LIMIT":
+            return (box["open"] + box["close"]) / 2.0
+        if PYRAMID_ENTRY_TYPE == "BOX_OPEN_LIMIT":
+            return box["open"]
+        return box["close"]
+
+    def place_pyramid_limit_order(self, signal, box, comment="", volume=None, sl_points=0, tp_points=0, tick_time_msc=None, signal_time=None):
+        box_idx = box.get("index", "") if isinstance(box, dict) else ""
+        preco_box = box.get("close") if isinstance(box, dict) else None
+        use_volume = float(volume) if volume is not None else float(self.contracts)
+
+        can_trade, _ = self.check_schedule(tick_time_msc=tick_time_msc)
+        if not can_trade:
+            self._audit_ordem("LIMIT_PIRAMIDE", signal, use_volume, preco_box, None, None, None, None,
+                              False, "BLOQUEADO_POR_HORARIO", box_idx, sl_points, tp_points)
+            return False, 0, 0.0
+
+        mt5.symbol_select(self.symbol, True)
+        sym_info = mt5.symbol_info(self.symbol)
+        tick = mt5.symbol_info_tick(self.symbol)
+        if not sym_info or not tick:
+            self._audit_ordem("LIMIT_PIRAMIDE", signal, use_volume, preco_box, None, None, None, None,
+                              False, f"SIMBOLO_OU_TICK_INDISPONIVEL | {self.symbol}", box_idx, sl_points, tp_points)
+            return False, 0, 0.0
+
+        limit_price = normalize_symbol_price(self.calculate_pyramid_entry_level(signal, box), sym_info)
+        market_price = tick.ask if signal == "BUY" else tick.bid
+
+        if (signal == "BUY" and limit_price >= market_price) or (signal == "SELL" and limit_price <= market_price):
+            motivo_alc = f"LIMIT_NIVEL_JA_ALCANCADO | limit={limit_price:.1f} market={market_price:.1f}"
+            print(f"[LIMIT PIRÂMIDE] Nível {limit_price:.1f} já foi alcançado por {signal}, então a limitada não foi enviada.", flush=True)
+            self._audit_ordem("LIMIT_PIRAMIDE", signal, use_volume, preco_box, limit_price, None, None, None,
+                              False, motivo_alc, box_idx, sl_points, tp_points)
+            return False, 0, limit_price
+
+        order_type = mt5.ORDER_TYPE_BUY_LIMIT if signal == "BUY" else mt5.ORDER_TYPE_SELL_LIMIT
+        sl_price = 0.0
+        tp_price = 0.0
+        if sl_points and float(sl_points) > 0:
+            raw_sl = limit_price - float(sl_points) if signal == "BUY" else limit_price + float(sl_points)
+            sl_price = normalize_symbol_price(raw_sl, sym_info)
+        if tp_points and float(tp_points) > 0:
+            raw_tp = limit_price + float(tp_points) if signal == "BUY" else limit_price - float(tp_points)
+            tp_price = normalize_symbol_price(raw_tp, sym_info)
+
+        order_tag = sanitize_mt5_comment(comment or "FLOW")
+        request = {
+            "action": mt5.TRADE_ACTION_PENDING,
+            "symbol": self.symbol,
+            "volume": use_volume,
+            "type": order_type,
+            "price": float(limit_price),
+            "sl": float(sl_price),
+            "tp": float(tp_price),
+            "deviation": 20,
+            "magic": int(self.magic_number),
+            "comment": order_tag,
+            "type_time": self.get_pending_time_type(),
+            "type_filling": self.get_filling_mode(),
+        }
+
+        res = mt5.order_send(request)
+        if res is None:
+            err_code, err_desc = mt5.last_error()
+            motivo = f"MT5_SEM_RESPOSTA | last_error={err_code} ({err_desc})"
+            print(f"[ERRO MT5 LIMIT PIRÂMIDE] RetCode=None, last_error={err_code} ({err_desc}) | Request: {request}", flush=True)
+            self._audit_ordem("LIMIT_PIRAMIDE", signal, use_volume, preco_box, limit_price, None, None,
+                              err_code, False, motivo, box_idx, sl_points, tp_points)
+            return False, 0, limit_price
+
+        if res.retcode != mt5.TRADE_RETCODE_DONE:
+            ret_c = getattr(res, "retcode", None)
+            ret_desc = getattr(res, "comment", "sem resposta")
+            print(f"[ERRO MT5 LIMIT PIRÂMIDE] RetCode={ret_c}, Desc={ret_desc}", flush=True)
+            self._audit_ordem("LIMIT_PIRAMIDE", signal, use_volume, preco_box, limit_price, None, None,
+                              ret_c, False, f"REJEITADO_CORRETORA | {ret_desc}", box_idx,
+                              sl_points, tp_points, res=res)
+            return False, 0, limit_price
+
+        self._audit_ordem("LIMIT_PIRAMIDE", signal, use_volume, preco_box, limit_price, limit_price, res.order,
+                          res.retcode, True, "LIMIT_PIRAMIDE_ACCEPTED", box_idx,
+                          sl_points, tp_points, res=res, open_price=limit_price)
+        self.pending_orders.append({
+            "ticket": res.order,
+            "signal": signal,
+            "limit_price": limit_price,
+            "box_index": box_idx,
+        })
+        return True, res.order, limit_price
+
+    def place_websocket_limit_order(self, signal, limit_price, comment="", volume=None, sl_points=0, tp_points=0, magic=None, tick_time_msc=None):
+        self.last_order_reason = ""
+        use_magic = int(magic) if magic else int(self.magic_number)
+        use_volume = float(volume) if volume is not None else float(self.contracts)
+        is_manual_cmd = (use_magic == MANUAL_ORDER_MAGIC or str(comment or "").startswith(("WEB_", "Manual")))
+
+        if not is_manual_cmd:
+            can_trade, _ = self.check_schedule(tick_time_msc=tick_time_msc)
+            if not can_trade:
+                self.last_order_reason = "BLOQUEADO_POR_HORARIO"
+                self._audit_ordem("APP_ORDER_LIMIT", signal, use_volume, None, limit_price, None, None, None,
+                                  False, self.last_order_reason, "", sl_points, tp_points, magic=use_magic)
+                return False, 0
+
+        if not limit_price or float(limit_price) <= 0:
+            self.last_order_reason = f"LIMIT_PRECO_INVALIDO | limit_price={limit_price}"
+            self._audit_ordem("APP_ORDER_LIMIT", signal, use_volume, None, limit_price, None, None, None,
+                              False, self.last_order_reason, "", sl_points, tp_points, magic=use_magic)
+            return False, 0
+
+        mt5.symbol_select(self.symbol, True)
+        sym_info = mt5.symbol_info(self.symbol)
+        if not sym_info:
+            self.last_order_reason = f"SIMBOLO_INEXISTENTE | {self.symbol}"
+            self._audit_ordem("APP_ORDER_LIMIT", signal, use_volume, None, limit_price, None, None, None,
+                              False, self.last_order_reason, "", sl_points, tp_points, magic=use_magic)
             return False, 0
 
         # Validação estrita de perfil de stops seguros por ativo
-        is_valid_stops, block_reason, sl_val, tp_val = validate_order_stops(self.symbol, sl_points, tp_points)
+        is_valid_stops, block_reason, sl_val, tp_val = validate_order_stops(self.symbol, sl_points, tp_points, is_manual=is_manual_cmd)
         if not is_valid_stops:
+            self.last_order_reason = block_reason
             print(f"🛑 [TRAVA STOP MÍNIMO LIMIT [{self.symbol}]] {block_reason}", flush=True)
+            self._audit_ordem("APP_ORDER_LIMIT", signal, use_volume, None, limit_price, None, None, None,
+                              False, block_reason, "", sl_points, tp_points, magic=use_magic)
             return False, 0
 
-        point = sym_info.point
-        use_volume = float(volume) if volume is not None else self.contracts
+        norm_limit_price = normalize_symbol_price(float(limit_price), sym_info)
         order_type = mt5.ORDER_TYPE_BUY_LIMIT if signal == "BUY" else mt5.ORDER_TYPE_SELL_LIMIT
 
         sl_price = 0.0
         tp_price = 0.0
         if sl_val > 0:
-            sl_price = limit_price - (sl_val * point) if signal == "BUY" else limit_price + (sl_val * point)
+            raw_sl = norm_limit_price - float(sl_val) if signal == "BUY" else norm_limit_price + float(sl_val)
+            sl_price = normalize_symbol_price(raw_sl, sym_info)
         if tp_val > 0:
-            tp_price = limit_price + (tp_val * point) if signal == "BUY" else limit_price - (tp_val * point)
+            raw_tp = norm_limit_price + float(tp_val) if signal == "BUY" else norm_limit_price - float(tp_val)
+            tp_price = normalize_symbol_price(raw_tp, sym_info)
 
-
+        order_comment_clean = sanitize_mt5_comment(comment or f"{ORDER_COMMENT}_LIM")
 
         request = {
-
             "action": mt5.TRADE_ACTION_PENDING,
-
             "symbol": self.symbol,
-
             "volume": use_volume,
-
             "type": order_type,
-
-            "price": float(limit_price),
-
-            "sl": sl_price,
-
-            "tp": tp_price,
-
+            "price": float(norm_limit_price),
+            "sl": float(sl_price),
+            "tp": float(tp_price),
             "deviation": 20,
-
-            "magic": int(magic) if magic else self.magic_number,
-
-            "comment": f"{ORDER_COMMENT} {comment}"[:31],
-
-            "type_time": mt5.ORDER_TIME_GTC,
-
+            "magic": use_magic,
+            "comment": order_comment_clean,
+            "type_time": self.get_pending_time_type(),
             "type_filling": self.get_filling_mode(),
-
         }
 
         res = mt5.order_send(request)
-        is_done = bool(res and res.retcode == mt5.TRADE_RETCODE_DONE)
+        if res is None:
+            err_code, err_desc = mt5.last_error()
+            motivo = f"MT5_SEM_RESPOSTA | last_error={err_code} ({err_desc})"
+            self.last_order_reason = motivo
+            print(f"[ERRO MT5 WEB LIMIT] RetCode=None, last_error={err_code} ({err_desc}) | Request: {request}", flush=True)
+            self._audit_ordem("APP_ORDER_LIMIT", signal, use_volume, None, norm_limit_price, None, None,
+                              err_code, False, motivo, "", sl_val, tp_val, magic=use_magic)
+            return False, 0
+
+        is_done = bool(res.retcode == mt5.TRADE_RETCODE_DONE)
         ret_code = getattr(res, "retcode", None)
         ret_comment = getattr(res, "comment", "sem resposta")
 
         if is_done:
-            print(f"⏳ [WEB LIMIT] {signal} {use_volume} ctro(s) posicionada em {limit_price:.1f} | Ticket #{res.order}")
+            self.last_order_reason = "LIMIT_ACCEPTED"
+            print(f"⏳ [WEB LIMIT] {signal} {use_volume} ctro(s) posicionada em {norm_limit_price:.1f} | Ticket #{res.order}", flush=True)
+            self._audit_ordem("APP_ORDER_LIMIT", signal, use_volume, None, norm_limit_price, norm_limit_price,
+                              res.order, ret_code, True, "LIMIT_ACCEPTED", "", sl_val, tp_val,
+                              magic=use_magic, res=res, open_price=norm_limit_price)
             return True, res.order
 
-        print(f"[ERRO MT5 WEB LIMIT] RetCode={ret_code}, Desc={ret_comment}")
+        motivo = f"REJEITADO_CORRETORA | RetCode={ret_code} ({ret_comment})"
+        self.last_order_reason = motivo
+        print(f"[ERRO MT5 WEB LIMIT] RetCode={ret_code}, Desc={ret_comment} | Request: {request}", flush=True)
+        self._audit_ordem("APP_ORDER_LIMIT", signal, use_volume, None, norm_limit_price, None, None,
+                          ret_code, False, motivo, "", sl_val, tp_val, magic=use_magic, res=res)
         return False, 0
 
 
@@ -2989,13 +3005,17 @@ class MT5OrderManager:
 
     def execute_market_order(self, order_type, comment="", volume=None, sl_points=None, tp_points=None, magic=None,
                              box_index="", preco_box=None, acao="MERCADO", tick_time_msc=None, signal_time=None):
+        self.last_order_reason = ""
 
         # 1. Filtro Central de Estratégias (STRATEGY_ENABLED)
         magic_int = int(magic) if magic else int(self.magic_number)
         is_manual_cmd = (magic_int == MANUAL_ORDER_MAGIC or str(comment or "").startswith(("WEB_", "Manual")))
         is_enabled = STRATEGY_ENABLED.get(magic_int, False) or is_manual_cmd
         if not is_enabled:
+            self.last_order_reason = f"ESTRATEGIA_DESATIVADA | magic={magic_int}"
             print(f"[ESTRATÉGIA DESATIVADA] Magic {magic_int} está desligado na configuração. Sinal ignorado.", flush=True)
+            self._audit_ordem(acao, order_type, volume, preco_box, None, None, None, None, False,
+                              self.last_order_reason, box_index, sl_points, tp_points, magic=magic_int)
             return False, "STRATEGY_DISABLED"
 
         if not is_manual_cmd:
@@ -3091,7 +3111,7 @@ class MT5OrderManager:
         else:
             tp_price = 0.0
 
-        order_tag = str(comment or "FLOW")[:24]
+        order_tag = sanitize_mt5_comment(comment or "FLOW")
 
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
@@ -3119,7 +3139,12 @@ class MT5OrderManager:
 
         if res is None:
             err_code, err_desc = mt5.last_error()
+            motivo_none = f"MT5_SEM_RESPOSTA | last_error={err_code} ({err_desc})"
+            self.last_order_reason = motivo_none
             print(f"❌ [ERRO MT5 CRÍTICO [{self.symbol}]] order_send retornou None! Erro={err_code} ({err_desc}) | Request: {request}", flush=True)
+            self._audit_ordem(acao, order_type, use_volume, preco_box, entry_price, None, None,
+                              err_code, False, motivo_none, box_index, sl_val, tp_val,
+                              magic=magic if magic is not None else self.magic_number)
             return False, 0
 
         # FALLBACK SEGURO PARA B3 (XP): se a corretora rejeitar deal a mercado com 10016 (Invalid stops),
@@ -3130,12 +3155,22 @@ class MT5OrderManager:
             req_clean["sl"] = 0.0
             req_clean["tp"] = 0.0
             res = mt5.order_send(req_clean)
+            if res is None:
+                err_code, err_desc = mt5.last_error()
+                motivo_none = f"MT5_SEM_RESPOSTA_FALLBACK | last_error={err_code} ({err_desc})"
+                self.last_order_reason = motivo_none
+                print(f"❌ [ERRO MT5 CRÍTICO FALLBACK [{self.symbol}]] order_send retornou None! Erro={err_code} ({err_desc}) | Request: {req_clean}", flush=True)
+                self._audit_ordem(acao, order_type, use_volume, preco_box, entry_price, None, None,
+                                  err_code, False, motivo_none, box_index, sl_val, tp_val,
+                                  magic=magic if magic is not None else self.magic_number)
+                return False, 0
 
         is_done = bool(res and res.retcode == mt5.TRADE_RETCODE_DONE)
         ret_code = getattr(res, "retcode", None)
         ret_comment = getattr(res, "comment", "")
 
         if is_done:
+            self.last_order_reason = "ORDEM_ACCEPTED"
             exec_p = getattr(res, "price", entry_price) or entry_price
             print(f"✅ ORDEM EXECUTADA: {self.symbol} {order_type} {use_volume} ctros @ {exec_p} | Ticket #{res.order}", flush=True)
 
@@ -3149,6 +3184,8 @@ class MT5OrderManager:
                               res=res, open_price=exec_p)
             return True, res.order
         else:
+            motivo_rej = f"REJEITADO_CORRETORA | RetCode={ret_code} ({ret_comment})"
+            self.last_order_reason = motivo_rej
             print(f"❌ [ERRO MT5 [{self.symbol}]] RetCode={ret_code}, Desc={ret_comment} | Request: {request}", flush=True)
             self._audit_ordem(acao, order_type, use_volume, preco_box, entry_price, None, None,
                               ret_code, False, f"REJEITADO_CORRETORA | {ret_comment}",
@@ -3346,7 +3383,7 @@ class MT5OrderManager:
                 "price": price,
                 "deviation": 25,
                 "magic": int(magic) if magic else int(getattr(pos, "magic", self.magic_number)),
-                "comment": f"Parcial #{pos.ticket}"[:31],
+                "comment": sanitize_mt5_comment(f"Parcial #{pos.ticket}"),
                 "type_time": mt5.ORDER_TIME_GTC,
                 "type_filling": self.get_filling_mode(),
             }
@@ -3377,9 +3414,20 @@ class MT5OrderManager:
 
             return True
         else:
-            ret_c = getattr(res, 'retcode', None)
-            ret_desc = getattr(res, 'comment', 'sem resposta')
+            if res is None:
+                err_code, err_desc = mt5.last_error()
+                ret_c = err_code
+                ret_desc = f"MT5_SEM_RESPOSTA ({err_code}: {err_desc})"
+            else:
+                ret_c = getattr(res, 'retcode', None)
+                ret_desc = getattr(res, 'comment', 'sem resposta')
+            real_magic = getattr(pos, "magic", None)
+            if real_magic is None:
+                real_magic = magic if magic is not None else self.magic_number
             print(f"❌ [CLOSE_PARCIAL FALHA MT5] #{pos.ticket} RetCode={ret_c} ({ret_desc})", flush=True)
+            self._audit_ordem("CLOSE_PARCIAL", "SELL" if pos.type == mt5.ORDER_TYPE_BUY else "BUY",
+                              vol_to_close, None, price, None, None, ret_c, False,
+                              f"PARCIAL_REJEITADA | {ret_desc}", magic=real_magic, position=pos.ticket, res=res)
             return False
 
 
@@ -3529,17 +3577,25 @@ class MT5OrderManager:
                 }
 
                 res = mt5.order_send(req)
-                if res and res.retcode != mt5.TRADE_RETCODE_DONE:
-                    print(f"⚠️ [MT5 AVISO [{self.symbol}]] RetCode={res.retcode} ({res.comment}) ao zerar #{pos.ticket}", flush=True)
+                if res is None:
+                    err_code, err_desc = mt5.last_error()
+                    ret_c_zero = err_code
+                    motivo_rej_zero = f"ZERAGEM_REJEITADA | MT5_SEM_RESPOSTA ({err_code}: {err_desc})"
+                    print(f"⚠️ [MT5 AVISO [{self.symbol}]] order_send retornou None ao zerar #{pos.ticket}: {err_code} ({err_desc})", flush=True)
+                else:
+                    ret_c_zero = getattr(res, "retcode", None)
+                    motivo_rej_zero = f"ZERAGEM_REJEITADA | {getattr(res, 'comment', '')}"
+                    if res.retcode != mt5.TRADE_RETCODE_DONE:
+                        print(f"⚠️ [MT5 AVISO [{self.symbol}]] RetCode={res.retcode} ({res.comment}) ao zerar #{pos.ticket}", flush=True)
                 # A zeragem também vai para a trilha, com magic e ticket da posição: é o que permite
                 # atribuir o resultado ao dono certo no cruzamento com o extrato.
                 _ok_zero = bool(res) and res.retcode == mt5.TRADE_RETCODE_DONE
                 exec_p = getattr(res, "price", price) or price
                 pos_pnl = (exec_p - pos.price_open) * dir_sign * pt_value * pos.volume if _ok_zero else 0.0
                 self._audit_ordem("CLOSE_POSITION", "SELL" if pos.type == mt5.ORDER_TYPE_BUY else "BUY",
-                                  pos.volume, None, None, exec_p, getattr(res, "order", None),
-                                  getattr(res, "retcode", None), _ok_zero,
-                                  "ZERAGEM_ACCEPTED" if _ok_zero else f"ZERAGEM_REJEITADA | {getattr(res, 'comment', '')}",
+                                  pos.volume, None, price, exec_p if _ok_zero else None, getattr(res, "order", None),
+                                  ret_c_zero, _ok_zero,
+                                  "ZERAGEM_ACCEPTED" if _ok_zero else motivo_rej_zero,
                                   magic=real_pos_magic, position=pos.ticket,
                                   result_pnl=pos_pnl, res=res, open_price=pos.price_open)
 
@@ -3834,7 +3890,7 @@ class MT5VaralManager:
             sl_price = round((target_p + sl_pts) / tick_size) * tick_size if sl_pts > 0 else 0.0
             tp_price = round((target_p - tp_pts) / tick_size) * tick_size if tp_pts > 0 else 0.0
 
-        comment = f"VARAL_{'C' if is_buy else 'V'}{order_index}"
+        comment = sanitize_mt5_comment(f"VARAL_{'C' if is_buy else 'V'}{order_index}")
         req = {
             "action": mt5.TRADE_ACTION_PENDING,
             "symbol": self.symbol,
@@ -3846,7 +3902,7 @@ class MT5VaralManager:
             "deviation": 20,
             "magic": self.magic,
             "comment": comment,
-            "type_time": mt5.ORDER_TIME_GTC,
+            "type_time": get_symbol_pending_time_type(self.symbol),
             "type_filling": self.get_filling_mode(),
         }
 
@@ -5141,12 +5197,18 @@ async def ws_handler(websocket):
                     # A rejeição também entra na trilha de ordens: sem esta linha o CSV não
                     # distingue "a tela não tentou" de "a trava barrou" -- foi o que fez a
                     # auditoria de 13/Nov ler zero barradas enquanto o log mostrava cinco.
-                    if action in ENTRY_ACTIONS and ordens_bloqueadas():
+                    if action in ENTRY_ACTIONS:
                         try:
                             _mgr_rej = get_or_create_order_manager(data.get("symbol") or SYMBOL)
-                            _mgr_rej._audit_ordem("APP_ORDER_SEND", data.get("type", "BUY"),
-                                                  data.get("contracts", 1), None, None, None,
-                                                  None, None, False, "BLOQUEADO_POR_TRAVA")
+                            _motivo_rej = "BLOQUEADO_POR_TRAVA" if ordens_bloqueadas() else f"BLOQUEADO_PONTE | {reason}"
+                            _mgr_rej._audit_ordem(
+                                "APP_ORDER_LIMIT" if data.get("isLimit") else "APP_ORDER_SEND",
+                                data.get("type", "BUY"),
+                                data.get("contracts", 1), None, data.get("limitPrice"), None,
+                                None, None, False, _motivo_rej,
+                                sl_points=data.get("sl"), tp_points=data.get("tp"),
+                                magic=data.get("magic"),
+                            )
                         except Exception:
                             pass
 
@@ -5233,27 +5295,56 @@ async def ws_handler(websocket):
                         continue
 
                     if data.get("isLimit"):
-
-                        mgr.place_websocket_limit_order(
-
-                            data.get("type", "BUY"),
-
-                            float(data.get("limitPrice") or 0),
-
-                            data.get("comment", "WEB_LIMIT"),
-
-                            data.get("contracts", 1),
-
-                            safe_sl,
-
-                            safe_tp,
-
-                            magic=order_magic,
-
-                            tick_time_msc=req_timestamp
-
-                        )
-
+                        try:
+                            ok_lim, ticket_lim = mgr.place_websocket_limit_order(
+                                data.get("type", "BUY"),
+                                float(data.get("limitPrice") or 0),
+                                data.get("comment", "WEB_LIMIT"),
+                                data.get("contracts", 1),
+                                safe_sl,
+                                safe_tp,
+                                magic=order_magic,
+                                tick_time_msc=req_timestamp,
+                            )
+                            lim_reason = getattr(mgr, "last_order_reason", "") or ("LIMIT_ACCEPTED" if ok_lim else "Ordem limitada não aceita no MT5")
+                            await send_json(websocket, {
+                                "type": "ORDER_RESULT",
+                                "symbol": target_sym,
+                                "data": {
+                                    "ok": bool(ok_lim),
+                                    "isLimit": True,
+                                    "limitPrice": float(data.get("limitPrice") or 0),
+                                    "ticket": ticket_lim or None,
+                                    "magic": order_magic,
+                                    "type": data.get("type"),
+                                    "volume": data.get("contracts", 1),
+                                    "sl": safe_sl,
+                                    "tp": safe_tp,
+                                    "comment": data.get("comment", ""),
+                                    "reason": "" if ok_lim else lim_reason,
+                                },
+                            })
+                        except Exception as exc:
+                            mgr._audit_ordem(
+                                "APP_ORDER_LIMIT", data.get("type", "BUY"),
+                                data.get("contracts", 1), None, data.get("limitPrice"), None, None, None,
+                                False, f"EXCECAO_ANTES_DO_SEND | {type(exc).__name__}: {exc}",
+                                sl_points=safe_sl, tp_points=safe_tp, magic=order_magic,
+                            )
+                            print(f"❌ [ORDEM LIMIT DA TELA ABORTADA [{target_sym}]] {type(exc).__name__}: {exc}", flush=True)
+                            await send_json(websocket, {
+                                "type": "ORDER_RESULT",
+                                "symbol": target_sym,
+                                "data": {
+                                    "ok": False,
+                                    "isLimit": True,
+                                    "limitPrice": float(data.get("limitPrice") or 0),
+                                    "ticket": None,
+                                    "magic": order_magic,
+                                    "type": data.get("type"),
+                                    "reason": f"Exceção: {exc}",
+                                },
+                            })
                     else:
 
                         try:
@@ -5278,6 +5369,7 @@ async def ws_handler(websocket):
 
                             )
 
+                            mkt_reason = getattr(mgr, "last_order_reason", "") or "Ordem não executada no MT5"
                             await send_json(websocket, {
                                 "type": "ORDER_RESULT",
                                 "symbol": target_sym,
@@ -5290,7 +5382,7 @@ async def ws_handler(websocket):
                                     "sl": safe_sl,
                                     "tp": safe_tp,
                                     "comment": data.get("comment", ""),
-                                    "reason": "" if ok else "Ordem não executada no MT5"
+                                    "reason": "" if ok else mkt_reason
                                 }
                             })
 
@@ -5301,7 +5393,8 @@ async def ws_handler(websocket):
 
                             mgr._audit_ordem("APP_ORDER_SEND", data.get("type", "BUY"),
                                                        data.get("contracts", 1), None, None, None, None, None,
-                                                       False, f"EXCECAO_ANTES_DO_SEND | {type(exc).__name__}: {exc}")
+                                                       False, f"EXCECAO_ANTES_DO_SEND | {type(exc).__name__}: {exc}",
+                                                       sl_points=safe_sl, tp_points=safe_tp, magic=order_magic)
 
                             print(f"❌ [ORDEM DA TELA ABORTADA ANTES DO ENVIO [{target_sym}]] {type(exc).__name__}: {exc}", flush=True)
 

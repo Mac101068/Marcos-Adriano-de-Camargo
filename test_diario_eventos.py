@@ -114,6 +114,7 @@ class _Simbolo:
     volume_min = 1.0
     volume_step = 1.0
     trade_stops_level = 0
+    expiration_mode = 2  # SYMBOL_EXPIRATION_DAY (padrão B3/XP)
 
 
 class _Tick:
@@ -132,14 +133,23 @@ class _Mt5Vivo:
 
     ORDER_TYPE_BUY = 0
     ORDER_TYPE_SELL = 1
+    ORDER_TYPE_BUY_LIMIT = 2
+    ORDER_TYPE_SELL_LIMIT = 3
     TRADE_ACTION_DEAL = 1
+    TRADE_ACTION_PENDING = 5
     TRADE_ACTION_SLTP = 6
     TRADE_RETCODE_DONE = 10009
     ORDER_TIME_GTC = 0
+    ORDER_TIME_DAY = 1
+    SYMBOL_EXPIRATION_GTC = 1
+    SYMBOL_EXPIRATION_DAY = 2
     SYMBOL_TRADE_MODE_DISABLED = 0
 
-    def __init__(self, posicoes):
+    def __init__(self, posicoes, return_none=False, last_err=(-2, 'Invalid "comment" argument')):
         self._posicoes = list(posicoes)
+        self._return_none = return_none
+        self._last_err = last_err
+        self.last_request = None
 
     def symbol_select(self, *_args, **_kwargs):
         return True
@@ -150,6 +160,9 @@ class _Mt5Vivo:
     def symbol_info_tick(self, *_args, **_kwargs):
         return _Tick()
 
+    def last_error(self):
+        return self._last_err
+
     def positions_get(self, **filtros):
         if "ticket" in filtros:
             achadas = [p for p in self._posicoes if p.ticket == filtros["ticket"]]
@@ -158,6 +171,9 @@ class _Mt5Vivo:
         return achadas or None
 
     def order_send(self, request):
+        self.last_request = dict(request)
+        if self._return_none:
+            return None
         return _Res(order=request.get("position") or 777)
 
     def __getattr__(self, nome):
@@ -366,14 +382,67 @@ if linha_zero:
     checar("CLOSE_POSITION guarda a posição tocada", linha_zero[0]["position"], "601")
     checar("CLOSE_POSITION guarda o magic do dono", linha_zero[0]["magic"], "100001")
 
+print("\n=== F. Auditoria de ordens limitadas, RetCode=None, nível já alcançado e estratégia desativada ===")
+
+# 1. Sanitização de comentário MT5 (evita RetCode=None / Invalid "comment" argument em >= 30 chars ou acento)
+cmt_longo = ponte.sanitize_mt5_comment("Renko10R_Flow Reteste SELL 10R Pirâmide")
+checar("sanitize_mt5_comment mantém <= 24 chars ASCII", len(cmt_longo) <= 24 and cmt_longo.isascii(), True)
+
+# 2. Ordem limitada WebSocket com corretora viva usa ORDER_TIME_DAY e calcula SL/TP em pontos B3 (sem * point)
+stub_vivo = _Mt5Vivo([])
+ponte.mt5 = stub_vivo
+ok_lim, tk_lim = mgr2.place_websocket_limit_order(
+    "SELL", 5052.3, comment="Reteste SELL 10R muito longo com acento", volume=1, sl_points=200, tp_points=150, magic=102030
+)
+checar("WEB LIMIT aceita pela corretora com ORDER_TIME_DAY", ok_lim and tk_lim == 777, True)
+checar("WEB LIMIT usa type_time=ORDER_TIME_DAY na B3", stub_vivo.last_request.get("type_time"), stub_vivo.ORDER_TIME_DAY)
+checar("WEB LIMIT trunca comment <= 24 chars", len(stub_vivo.last_request.get("comment", "")) <= 24, True)
+checar("WEB LIMIT normaliza preço/SL/TP ao tick_size=5 sem multiplicar por point",
+       (stub_vivo.last_request.get("price"), stub_vivo.last_request.get("sl"), stub_vivo.last_request.get("tp")),
+       (5050.0, 5250.0, 4900.0))
+linhas_lim_ok = [r for r in ler_ordens() if r["acao"] == "APP_ORDER_LIMIT" and r["motivo"] == "LIMIT_ACCEPTED"]
+checar("WEB LIMIT executada gravou 1 linha na trilha", len(linhas_lim_ok), 1)
+
+# 3. Ordem limitada WebSocket quando mt5.order_send retorna None grava MT5_SEM_RESPOSTA com last_error
+ponte.mt5 = _Mt5Vivo([], return_none=True, last_err=(-2, 'Invalid "comment" argument'))
+ok_lim_none, _ = mgr2.place_websocket_limit_order("SELL", 5050.0, comment="Reteste SELL", volume=1, sl_points=200, tp_points=150, magic=102030)
+checar("WEB LIMIT com res=None retorna False", ok_lim_none, False)
+linhas_lim_none = [r for r in ler_ordens() if r["acao"] == "APP_ORDER_LIMIT" and "MT5_SEM_RESPOSTA" in r["motivo"]]
+checar("WEB LIMIT com res=None grava linha na trilha com retcode=-2",
+       len(linhas_lim_none) == 1 and linhas_lim_none[0]["retcode"] == "-2", True)
+
+# 4. Ordem a mercado com res=None também grava MT5_SEM_RESPOSTA na trilha
+ok_mkt_none, _ = mgr2.execute_market_order("BUY", comment="TESTE_NONE", magic=100001)
+checar("MERCADO com res=None retorna False", ok_mkt_none, False)
+linhas_mkt_none = [r for r in ler_ordens() if r["acao"] == "MERCADO" and "MT5_SEM_RESPOSTA" in r["motivo"]]
+checar("MERCADO com res=None grava linha na trilha", len(linhas_mkt_none), 1)
+
+# 5. Estratégia desativada (magic 150301) deixa linha ESTRATEGIA_DESATIVADA na trilha
+ok_dis, mot_dis = mgr2.execute_market_order("BUY", comment="MAE_1267", magic=150301, box_index=1267, preco_box=5000.0, acao="ORDEM_MAE_S6")
+checar("ESTRATÉGIA DESATIVADA retorna False", (ok_dis, mot_dis), (False, "STRATEGY_DISABLED"))
+linhas_dis = [r for r in ler_ordens() if "ESTRATEGIA_DESATIVADA" in r["motivo"] and r["magic"] == "150301"]
+checar("ESTRATÉGIA DESATIVADA grava linha na trilha com magic=150301", len(linhas_dis), 1)
+
+# 6. LIMIT PIRÂMIDE com nível já alcançado grava LIMIT_NIVEL_JA_ALCANCADO na trilha
+ponte.mt5 = _Mt5Vivo([])
+_old_pyr_type = ponte.PYRAMID_ENTRY_TYPE
+ponte.PYRAMID_ENTRY_TYPE = "BOX_OPEN_LIMIT"
+try:
+    ok_alc, _, _ = mgr2.place_pyramid_limit_order("SELL", {"index": 99, "open": 4950.0, "close": 4900.0}, comment="PIR_1", volume=1, sl_points=100, tp_points=50)
+finally:
+    ponte.PYRAMID_ENTRY_TYPE = _old_pyr_type
+checar("LIMIT PIRÂMIDE já alcançado retorna False", ok_alc, False)
+linhas_alc = [r for r in ler_ordens() if r["acao"] == "LIMIT_PIRAMIDE" and "LIMIT_NIVEL_JA_ALCANCADO" in r["motivo"]]
+checar("LIMIT PIRÂMIDE já alcançado grava linha na trilha", len(linhas_alc), 1)
+
 print("\n=== D. Fiação: os ganchos estão nos caminhos que importam ===")
 
 fonte_bot = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_mt5_ciclo15.py"),
                  encoding="utf-8").read()
 checar("loop vivo journaliza cada box", fonte_bot.count("audit_registrar_box(new_box"), 1)
 checar("todas as trilhas de ordem usam _audit_ordem", fonte_bot.count("self._audit_ordem(") >= 6, True)
-checar("guards de exceção antes do send (mãe/tela)",
-       fonte_bot.count("EXCECAO_ANTES_DO_SEND"), 2)
+checar("guards de exceção antes do send (mãe/mercado/limit)",
+       fonte_bot.count("EXCECAO_ANTES_DO_SEND"), 3)
 checar("interrupor AUDITORIA_OFF existe (kill-switch)", "AUDITORIA_OFF" in fonte_bot, True)
 
 print("\n" + "=" * 62)

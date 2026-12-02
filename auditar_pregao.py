@@ -47,22 +47,27 @@ RAIZ = os.path.dirname(os.path.abspath(__file__))
 MAGICS_ROBO = {int(v["magic"]) for v in ponte.SUPPORTED_ASSETS.values()} | {int(ponte.MAGIC_NUMBER)}
 
 
+def carregar_arquivos_csv_trilha(nome, dia, simbolo=None):
+    """Lista os caminhos de CSVs da trilha para um pregão."""
+    if simbolo:
+        caminhos = [os.path.join(PASTA_AUDITORIA, f"{nome}_{simbolo}_{dia}.csv"),
+                    os.path.join(PASTA_AUDITORIA, f"{nome}_{dia}.csv")]
+        return [c for c in dict.fromkeys(caminhos) if os.path.exists(c)]
+    sem_ativo = os.path.join(PASTA_AUDITORIA, f"{nome}_{dia}.csv")
+    caminhos = sorted(glob.glob(os.path.join(PASTA_AUDITORIA, f"{nome}_*_{dia}.csv")))
+    if os.path.exists(sem_ativo):
+        caminhos.insert(0, sem_ativo)
+    return caminhos
+
+
 def carregar_csv_trilha(nome, dia, simbolo=None):
-    """Lê ordens_/deals_ de um pregão; tolera arquivo inexistente e schema antigo.
+    """Lê ordens_/deals_/conta_ de um pregão; tolera arquivo inexistente e schema antigo.
 
     Sem `simbolo`, junta TODOS os arquivos por ativo (ordens_WINZ26_<dia>.csv,
     ordens_WDOZ26_<dia>.csv, ...). Antes procurava um único ordens_<dia>.csv, que nunca existe:
     o total de tentativas do dia saía sempre 0 enquanto o CSV tinha centenas de linhas.
     """
-    if simbolo:
-        caminhos = [os.path.join(PASTA_AUDITORIA, f"{nome}_{simbolo}_{dia}.csv"),
-                    os.path.join(PASTA_AUDITORIA, f"{nome}_{dia}.csv")]
-        caminhos = [c for c in dict.fromkeys(caminhos) if os.path.exists(c)]
-    else:
-        sem_ativo = os.path.join(PASTA_AUDITORIA, f"{nome}_{dia}.csv")
-        caminhos = sorted(glob.glob(os.path.join(PASTA_AUDITORIA, f"{nome}_*_{dia}.csv")))
-        if os.path.exists(sem_ativo):
-            caminhos.insert(0, sem_ativo)
+    caminhos = carregar_arquivos_csv_trilha(nome, dia, simbolo=simbolo)
     linhas = []
     for caminho in caminhos:
         with open(caminho, encoding="utf-8") as f:
@@ -133,22 +138,58 @@ def auditar_fidelidade(ativo, dia, detalhar=False):
 
 
 def auditar_real(dia):
+    arqs_ordens = carregar_arquivos_csv_trilha("ordens", dia)
     ordens, _ = carregar_csv_trilha("ordens", dia)
     deals, caminho_deals = carregar_csv_trilha("deals", dia)
+    conta, caminho_conta = carregar_csv_trilha("conta", dia)
+    executadas = sum(1 for o in ordens if o.get("executada") == "1")
+    recusadas = len(ordens) - executadas
+
     print(f"\n──────── RESULTADO REAL DA CORRETORA ({dia}) ────────")
+    print(f"   arquivos de trilha de ordens ({len(arqs_ordens)}): "
+          f"{', '.join(os.path.basename(p) for p in arqs_ordens) if arqs_ordens else 'nenhum'}")
     print(f"   tentativas de ordem no diário: {len(ordens)} "
-          f"(executadas {sum(1 for o in ordens if o.get('executada') == '1')})")
+          f"(executadas {executadas} | recusadas/descartadas {recusadas})")
+    por_ativo = {}
+    for o in ordens:
+        sym_o = (o.get("simbolo") or "SEM_ATIVO").strip()
+        tot_a, ok_a = por_ativo.get(sym_o, (0, 0))
+        por_ativo[sym_o] = (tot_a + 1, ok_a + (1 if o.get("executada") == "1" else 0))
+    if por_ativo:
+        print("   por ativo (tentativas / executadas / recusadas):")
+        for sym_o, (tot_a, ok_a) in sorted(por_ativo.items()):
+            print(f"     {sym_o:>8}: {tot_a:>5} tentativas | {ok_a:>5} executadas | {tot_a - ok_a:>5} recusadas")
     por_motivo = {}
     for o in ordens:
         cod = (o.get("motivo") or "SEM_MOTIVO").split("|")[0].strip()
         por_motivo[cod] = por_motivo.get(cod, 0) + 1
     for cod, n in sorted(por_motivo.items(), key=lambda kv: -kv[1]):
         print(f"     {cod}: {n}")
+
+    delta_saldo = None
+    saldo_ini = saldo_fim = None
+    if conta:
+        try:
+            saldo_ini = float(conta[0].get("balance") or 0.0)
+            saldo_fim = float(conta[-1].get("balance") or 0.0)
+            delta_saldo = round(saldo_fim - saldo_ini, 2)
+        except (TypeError, ValueError):
+            delta_saldo = None
+
     if not deals:
         print(f"   deals: nada em {os.path.basename(caminho_deals)} — rode com --coletar-deals")
-        return None
+        if delta_saldo is not None:
+            print(f"   conciliação saldo ({os.path.basename(caminho_conta)}): "
+                  f"{saldo_ini:,.2f} → {saldo_fim:,.2f} (Δ saldo {delta_saldo:+.2f}) | sem deals para cruzar")
+        return {
+            "ordens": len(ordens), "executadas": executadas, "recusadas": recusadas,
+            "deals": 0, "lucro": 0.0, "delta_saldo": delta_saldo, "diferenca_conciliacao": delta_saldo,
+        }
+
     lucro = sum(float(d["profit"] or 0) for d in deals)
     comissao = sum(float(d["comissao"] or 0) for d in deals)
+    swap = sum(float(d.get("swap") or 0) for d in deals)
+    pnl_liquido_deals = round(lucro + comissao + swap, 2)
     # Dono de cada negócio: o magic da TRILHA (quem mandou) quando o ticket está lá; senão o do
     # extrato. É o que separa a boleta (999999) de uma zeragem feita no terminal (magic 0), que
     # o extrato sozinho não consegue atribuir.
@@ -159,12 +200,28 @@ def auditar_real(dia):
         n, p = por_dono.get(dono, (0, 0.0))
         por_dono[dono] = (n + 1, p + float(d["profit"] or 0))
     do_robo = [d for d in deals if int(float(d["magic"] or 0)) in MAGICS_ROBO]
-    print(f"   negócios: {len(deals)} | lucrativo {lucro:+.2f} | comissão {comissao:+.2f} | "
-          f"do robô {len(do_robo)} | manuais {len(deals) - len(do_robo)}")
+    print(f"   negócios: {len(deals)} | profit {lucro:+.2f} | comissão {comissao:+.2f} | swap {swap:+.2f} | "
+          f"líquido {pnl_liquido_deals:+.2f} | do robô {len(do_robo)} | manuais {len(deals) - len(do_robo)}")
     print("   por dono (magic da trilha quando existe, senão o do extrato):")
     for dono, (n, p) in sorted(por_dono.items(), key=lambda kv: -kv[1][1]):
         print(f"     magic {dono:>7}: {n:>5} negócio(s) | PnL {p:+9.2f}")
-    return {"deals": len(deals), "lucro": lucro, "do_robo": len(do_robo), "por_dono": por_dono}
+
+    diferenca = None
+    if delta_saldo is not None:
+        diferenca = round(delta_saldo - pnl_liquido_deals, 2)
+        status_conc = "BATEU (0.00)" if abs(diferenca) < 0.01 else f"DIVERGÊNCIA DE {diferenca:+.2f}"
+        print(f"   conciliação extrato × conta ({os.path.basename(caminho_conta)}): "
+              f"Δ saldo {delta_saldo:+.2f} ({saldo_ini:,.2f} → {saldo_fim:,.2f}) "
+              f"vs Σ PnL deals {pnl_liquido_deals:+.2f} → {status_conc}")
+    else:
+        print(f"   conciliação extrato × conta: arquivo {os.path.basename(caminho_conta)} ausente")
+
+    return {
+        "ordens": len(ordens), "executadas": executadas, "recusadas": recusadas,
+        "deals": len(deals), "lucro": lucro, "pnl_liquido": pnl_liquido_deals,
+        "delta_saldo": delta_saldo, "diferenca_conciliacao": diferenca,
+        "do_robo": len(do_robo), "por_dono": por_dono,
+    }
 
 
 def simular_saida(ativo, dia, fonte="REPRO"):

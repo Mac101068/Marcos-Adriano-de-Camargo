@@ -78,6 +78,7 @@ def teste_arm_robos_direcionais():
               ponte.CLIENT_STATES["teste"]["armed"] is True)
 
         ponte.ORDERS_BLOCKED = ponte.REPLAY_MODE = False
+        ponte.set_bridge_armed(False)
         ponte.CLIENT_STATES = estados_antigos
         for magic, comment in ((100001, "RCOMP_WIN"), (100002, "RVEND_WIN")):
             lib, mot = pede_entrada({"contracts": 1, "magic": magic, "comment": comment})
