@@ -1,5 +1,6 @@
 import { AutomationConfig, ConfigPreset, ShadowRobotConfig, ShadowScaleR, AssetKey } from '../types/trading';
 import { ASSETS, DEFAULT_ASSET_ID, chartSymbolFor, resolveAsset, type AssetId } from '../assets/assetRegistry';
+import { migrateExpiredB3Symbol } from '../utils/b3Contracts';
 
 export function toAssetKey(assetIdOrSymbol?: string): AssetKey {
   const upper = (assetIdOrSymbol || '').toUpperCase();
@@ -504,12 +505,19 @@ export class EaConfigService {
       if (saved) {
         const parsed = JSON.parse(saved);
         const stratMode = parsed.strategyMode || DEFAULT_EA_CONFIG.strategyMode;
+        const resolvedAssetId = (ASSETS[parsed.assetId as AssetId] ? parsed.assetId : resolveAsset(parsed.symbol).id) as AssetId;
+        const symCheck = migrateExpiredB3Symbol(
+          parsed.symbol,
+          resolvedAssetId,
+          ASSETS[resolvedAssetId]?.activeContract
+        );
         return {
           ...DEFAULT_EA_CONFIG,
           ...parsed,
           // assetId só vale se for um ativo conhecido; config antigo sem o campo resolve pelo
           // símbolo gravado (e a migração versionada trata do que ficou no storage).
-          assetId: (ASSETS[parsed.assetId as AssetId] ? parsed.assetId : resolveAsset(parsed.symbol).id) as AssetId,
+          assetId: resolvedAssetId,
+          symbol: symCheck.symbol,
           strategyMode: stratMode,
           contracts: stratMode === 'PYRAMID_FLOW_CONFLUENCE' ? (parsed.contracts || 1) : (parsed.contracts || 2),
           pyramidTpPoints: parsed.pyramidTpPoints ?? DEFAULT_EA_CONFIG.pyramidTpPoints,
@@ -636,21 +644,39 @@ export class EaConfigService {
       const def = this.getDefaultConfigForAsset(assetKey);
       if (saved) {
         const parsed = JSON.parse(saved);
-        return {
+        const resolvedAssetId = (assetKey === 'BIT' ? 'BTCBR' : assetKey) as AssetId;
+        const symCheck = migrateExpiredB3Symbol(
+          parsed.symbol,
+          resolvedAssetId,
+          ASSETS[resolvedAssetId]?.activeContract
+        );
+        const cfg: AutomationConfig = {
           ...def,
           ...parsed,
-          assetId: (assetKey === 'BIT' ? 'BTCBR' : assetKey) as AssetId,
+          assetId: resolvedAssetId,
+          symbol: symCheck.symbol,
         };
+        if (symCheck.migrated) {
+          this.saveConfigForAsset(assetKey, cfg);
+        }
+        return cfg;
       }
       // Se não encontrou no slot individual, verifica se o STORAGE_KEY_CONFIG é deste ativo
       const legacy = localStorage.getItem(STORAGE_KEY_CONFIG);
       if (legacy) {
         const parsedLegacy = JSON.parse(legacy);
         if (toAssetKey(parsedLegacy.assetId || parsedLegacy.symbol) === assetKey) {
-          const cfg = {
+          const resolvedAssetId = (assetKey === 'BIT' ? 'BTCBR' : assetKey) as AssetId;
+          const symCheck = migrateExpiredB3Symbol(
+            parsedLegacy.symbol,
+            resolvedAssetId,
+            ASSETS[resolvedAssetId]?.activeContract
+          );
+          const cfg: AutomationConfig = {
             ...def,
             ...parsedLegacy,
-            assetId: (assetKey === 'BIT' ? 'BTCBR' : assetKey) as AssetId,
+            assetId: resolvedAssetId,
+            symbol: symCheck.symbol,
           };
           this.saveConfigForAsset(assetKey, cfg);
           return cfg;

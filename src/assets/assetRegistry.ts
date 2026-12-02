@@ -19,6 +19,8 @@
  * Permite ENSAIAR um spec ainda não homologado (depois de uma confirmação explícita na tela).
  * Trancar isto numa linha é o botão de pânico se um dia o ensaio de dólar der problema.
  */
+import { getActiveB3Contract } from '../utils/b3Contracts';
+
 export const ALLOW_UNCONFIRMED_PREVIEW = true;
 
 export type AssetId = 'WIN' | 'WDO' | 'BTCBR';
@@ -105,8 +107,8 @@ export const ASSETS: Record<AssetId, AssetSpec> = {
     id: 'WIN',
     label: 'Mini Índice (WIN)',
     primarySymbol: 'WIN$N',
-    // Vencimento informado pelo operador (o mesmo do basePrice abaixo). Dez/2026.
-    activeContract: 'WINZ26',
+    // Calculado automaticamente pelo calendário B3 e refinado em tempo real pela ponte MT5.
+    activeContract: getActiveB3Contract('WIN'),
     watermarkCaption: 'Mini Índice · B3',
     prefixes: ['WIN'],
     pointValue: 0.2,
@@ -145,7 +147,7 @@ export const ASSETS: Record<AssetId, AssetSpec> = {
     id: 'WDO',
     label: 'Mini Dólar (WDO)',
     primarySymbol: 'WDO$',
-    activeContract: 'WDOZ26',
+    activeContract: getActiveB3Contract('WDO'),
     watermarkCaption: 'Mini Dólar · B3',
     prefixes: ['WDO', 'DOL'],
     pointValue: 10.0,
@@ -182,7 +184,7 @@ export const ASSETS: Record<AssetId, AssetSpec> = {
     id: 'BTCBR',
     label: 'Bitcoin B3 (BTCBR / BIT)',
     primarySymbol: 'BIT$',
-    activeContract: 'BITX26',
+    activeContract: getActiveB3Contract('BTCBR'),
     watermarkCaption: 'Bitcoin Futuro · B3',
     // Prefixos ordenados por especificidade (maiores primeiro)
     prefixes: ['BTCBR', 'BITX', 'WBRA', 'BTC', 'BIT'],
@@ -223,6 +225,33 @@ export const ASSETS: Record<AssetId, AssetSpec> = {
  * (Na Fase 1 era também o único ativo consumido; desde a Fase 2 o que manda é `config.assetId`.)
  */
 export const DEFAULT_ASSET_ID: AssetId = 'WIN';
+
+/**
+ * Atualiza em runtime os contratos vigentes de `ASSETS` a partir do payload `activeContracts`
+ * enviado pela ponte MT5 (autoridade máxima: reflete vencimentos e feriados reais da corretora).
+ * Retorna os contratos alterados (ex.: [{ assetId: 'WDO', from: 'WDOZ26', to: 'WDOF27' }]).
+ */
+export function applyBridgeActiveContracts(
+  contracts?: Partial<Record<'WIN' | 'WDO' | 'BIT' | 'BTCBR', string>> | null
+): Array<{ assetId: AssetId; from: string; to: string }> {
+  if (!contracts || typeof contracts !== 'object') return [];
+  const changes: Array<{ assetId: AssetId; from: string; to: string }> = [];
+  const map: Array<{ assetId: AssetId; next?: string }> = [
+    { assetId: 'WIN', next: contracts.WIN },
+    { assetId: 'WDO', next: contracts.WDO },
+    { assetId: 'BTCBR', next: contracts.BTCBR || contracts.BIT },
+  ];
+  for (const item of map) {
+    const clean = String(item.next || '').toUpperCase().trim();
+    if (!clean) continue;
+    const prev = String(ASSETS[item.assetId].activeContract || '').toUpperCase().trim();
+    if (prev !== clean) {
+      ASSETS[item.assetId].activeContract = clean;
+      changes.push({ assetId: item.assetId, from: prev, to: clean });
+    }
+  }
+  return changes;
+}
 
 /**
  * Traduz o que está gravado na estratégia em spec.

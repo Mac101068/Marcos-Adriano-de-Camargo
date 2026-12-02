@@ -62,6 +62,7 @@ import {
   assetSymbols,
 
   chartSymbolFor,
+  applyBridgeActiveContracts,
   isOrderForAsset,
   isSymbolForAsset,
   isPriceSaneForAsset,
@@ -152,7 +153,8 @@ import type { SeriesKey } from './utils/paperStrategyBot';
 
 import type { SessionRegimeMeter } from './utils/sessionRegime';
 import { computeFunnelMetrics } from './utils/funnelMetrics';
-import { MultiRobotId, MULTI_ROBOTS, AssetSignalState, RobotRuntimeState } from './types/multiRobots';
+import { MultiRobotId, MULTI_ROBOTS, updateMultiRobotsSymbols, AssetSignalState, RobotRuntimeState } from './types/multiRobots';
+import { migrateExpiredB3Symbol } from './utils/b3Contracts';
 import { PositionSummary } from './components/MultiAssetRobotsBar';
 
 import { SimulatorView } from './components/SimulatorView';
@@ -5076,6 +5078,71 @@ export default function App() {
             return;
           }
 
+          const syncActiveContractsFromBridge = (
+            rawContracts: any,
+            rolledInfo?: { from?: string; to?: string }
+          ) => {
+            if (!rawContracts || typeof rawContracts !== 'object') return;
+            const changes = applyBridgeActiveContracts(rawContracts);
+            updateMultiRobotsSymbols(rawContracts);
+
+            // Migra automaticamente qualquer slot em memória/localStorage cujo contrato venceu
+            setConfigsByAsset((prevMap) => {
+              let dirty = false;
+              const nextMap = { ...prevMap };
+              (['WIN', 'WDO', 'BIT'] as AssetKey[]).forEach((ak) => {
+                const cur = prevMap[ak];
+                if (!cur) return;
+                const aId: AssetId = ak === 'BIT' ? 'BTCBR' : ak;
+                const official = ASSETS[aId]?.activeContract;
+                const check = migrateExpiredB3Symbol(cur.symbol, aId, official);
+                if (check.migrated && check.symbol !== cur.symbol) {
+                  dirty = true;
+                  const updatedCfg = { ...cur, symbol: check.symbol, lastSavedTimestamp: Date.now() };
+                  nextMap[ak] = updatedCfg;
+                  EaConfigService.saveConfigForAsset(ak, updatedCfg);
+                }
+              });
+              return dirty ? nextMap : prevMap;
+            });
+
+            setConfig((prev) => {
+              const aId = (prev.assetId || resolveAsset(prev.symbol).id) as AssetId;
+              const official = ASSETS[aId]?.activeContract;
+              const check = migrateExpiredB3Symbol(prev.symbol, aId, official);
+              if (check.migrated && check.symbol !== prev.symbol) {
+                const updated = { ...prev, symbol: check.symbol, lastSavedTimestamp: Date.now() };
+                EaConfigService.saveConfig(updated);
+                return updated;
+              }
+              return prev;
+            });
+
+            if (rolledInfo?.from && rolledInfo?.to) {
+              setLatestToast({
+                id: `contract-rolled-${Date.now()}`,
+                type: 'INFO',
+                title: `🔄 ROLAGEM AUTOMÁTICA DE SÉRIE`,
+                description: `Contrato vencido ${rolledInfo.from} foi atualizado automaticamente para ${rolledInfo.to}.`,
+                timestamp: Date.now(),
+              });
+            } else if (changes.length > 0) {
+              const summary = changes.map((c) => `${c.from || c.assetId} → ${c.to}`).join(' · ');
+              setLatestToast({
+                id: `contracts-sync-${Date.now()}`,
+                type: 'INFO',
+                title: '📅 CONTRATOS VIGENTES SINCRONIZADOS (B3)',
+                description: `Séries ativas atualizadas pelo MT5: ${summary}`,
+                timestamp: Date.now(),
+              });
+            }
+          };
+
+          if (payload.type === 'ACTIVE_CONTRACTS_SYNC') {
+            syncActiveContractsFromBridge(payload.data, payload.data?.rolled);
+            return;
+          }
+
           if (payload.type === 'AUTH_RESULT') {
             authResultSeen = true;
             const ok = Boolean(payload.data?.ok);
@@ -5083,6 +5150,9 @@ export default function App() {
             const requireToken = Boolean(payload.data?.requireToken);
             if (ok && typeof payload.data?.token === 'string' && payload.data.token.length >= 16) {
               setBridgeToken(payload.data.token);
+            }
+            if (payload.data?.activeContracts) {
+              syncActiveContractsFromBridge(payload.data.activeContracts);
             }
             reconnectAttemptsRef.current = 0;
 
@@ -5256,6 +5326,10 @@ export default function App() {
               ...(!authResultSeen ? { bridgeAuthOk: true, bridgeLegacy: true } : {}),
 
             }));
+
+            if (payload.data?.activeContracts) {
+              syncActiveContractsFromBridge(payload.data.activeContracts);
+            }
 
             if (payload.data?.dayStats) {
               try {
@@ -5662,6 +5736,39 @@ export default function App() {
 
               timestamp: Date.now(),
 
+            });
+
+          } else if (payload.type === 'ORDERS_BLOCKED_RESULT') {
+
+            const ok = payload.data?.ok !== false;
+            const blocked = Boolean(payload.data?.blocked ?? payload.data?.ordersBlocked);
+            const envLocked = Boolean(payload.data?.travaAmbiente ?? payload.data?.envLocked);
+            const replayNow = Boolean(payload.data?.replayMode);
+            const armedNow = payload.data?.armed !== undefined ? Boolean(payload.data.armed) : undefined;
+
+            setMt5State((prev) => ({
+              ...prev,
+              bridgeOrdersBlocked: blocked,
+              bridgeEnvLock: envLocked,
+              bridgeReplayMode: replayNow,
+              ...(armedNow !== undefined ? { bridgeArmed: armedNow } : {}),
+            }));
+
+            setLatestToast({
+              id: `mt5-orders-blocked-${Date.now()}`,
+              type: !ok ? 'SELL' : blocked ? 'INFO' : 'BUY',
+              title: !ok
+                ? '⛔ DESTRAVAMENTO RECUSADO'
+                : blocked
+                  ? '🔒 PONTE TRAVADA (MODO SEGURO)'
+                  : '🔓 PONTE DESTRAVADA (CONTA DEMO)',
+              description: String(
+                payload.data?.note ||
+                  (blocked
+                    ? 'Trava de execução ativada na ponte.'
+                    : 'Trava de execução desligada na conta DEMO.')
+              ),
+              timestamp: Date.now(),
             });
 
           } else if (payload.type === 'RISK_REJECT') {
@@ -7891,8 +7998,36 @@ export default function App() {
 
 
   /**
+   * Liga/desliga a TRAVA DE EXECUÇÃO (ORDERS_BLOCKED) direto no processo da ponte,
+   * sem precisar reiniciar o Python. O backend só permite destravar em conta DEMO.
+   */
+  const handleToggleOrdersBlocked = (blocked: boolean, armOnUnlock = false) => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      setLatestToast({
+        id: `orders-blocked-offline-${Date.now()}`,
+        type: 'SELL',
+        title: '⛔ PONTE DESCONECTADA',
+        description: 'Conecte-se à ponte MT5 antes de travar ou destravar a execução.',
+        timestamp: Date.now(),
+      });
+      return;
+    }
+    try {
+      wsRef.current.send(
+        JSON.stringify({
+          action: 'SET_ORDERS_BLOCKED',
+          blocked,
+          arm: !blocked && armOnUnlock,
+        })
+      );
+    } catch {
+      // conexão caindo: o onclose limpa o estado
+    }
+  };
+
+  /**
    * Liga/desliga o MODO REPLAY direto no processo da ponte ({ action: 'SET_REPLAY_MODE' }).
-   * Ao desligar o replay (on=false), destrava o envio de ordens imediatamente e arma a execução.
+   * Ao desligar o replay (on=false), solicita destravar ORDERS_BLOCKED (permitido em DEMO) e arma a execução.
    */
   const handleToggleReplayMode = (on: boolean) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -7905,36 +8040,14 @@ export default function App() {
       });
       return;
     }
-    // Atualização otimista imediata para feedback instantâneo na tela
-    setMt5State((prev) => ({
-      ...prev,
-      bridgeOrdersBlocked: on,
-      bridgeReplayMode: on,
-      bridgeArmed: on ? prev.bridgeArmed : true,
-    }));
-    if (!on) {
-      setReplayOperates(true);
-      setConfig((prev) => {
-        const updated = { ...prev, active: true, lastSavedTimestamp: Date.now() };
-        EaConfigService.saveConfig(updated);
-        return updated;
-      });
-    }
     try {
-      wsRef.current.send(JSON.stringify({ action: 'SET_REPLAY_MODE', on, unlockEnv: true }));
+      wsRef.current.send(JSON.stringify({ action: 'SET_REPLAY_MODE', on, unlockEnv: !on }));
       if (!on) {
         wsRef.current.send(JSON.stringify({ action: 'ARM' }));
       }
     } catch {
       // conexão caindo: o onclose limpa o estado
     }
-    setLatestToast({
-      id: `mt5-replay-${Date.now()}`,
-      type: on ? 'INFO' : 'BUY',
-      title: on ? '🎥 MODO REPLAY ATIVADO' : '▶️ EXECUÇÃO LIBERADA',
-      description: on ? 'Ponte em modo replay/ensaio: nenhuma ordem sai para o MT5.' : 'Ponte MT5 destravada e armada: ordens liberadas para execução!',
-      timestamp: Date.now(),
-    });
   };
 
 
@@ -10628,7 +10741,8 @@ export default function App() {
       <RiskStatusPanel
         mt5State={mt5State}
         asset={asset}
-        onUnlockOrders={() => handleToggleReplayMode(false)}
+        onUnlockOrders={() => handleToggleOrdersBlocked(false, false)}
+        onToggleOrdersBlocked={(blocked) => handleToggleOrdersBlocked(blocked, false)}
       />
 
 
@@ -10691,15 +10805,23 @@ export default function App() {
             </span>
           </button>
 
-          {/* Alerta e Atalho com 1 clique quando a ponte está em Modo Replay */}
+          {/* Alerta e Atalho com 1 clique quando a ponte está travada (ORDERS_BLOCKED ou Replay) */}
           {mt5State.status === 'CONNECTED' && mt5State.bridgeOrdersBlocked && (
             <button
-              onClick={() => handleToggleReplayMode(false)}
+              onClick={() =>
+                mt5State.bridgeEnvLock
+                  ? handleToggleOrdersBlocked(false, true)
+                  : handleToggleReplayMode(false)
+              }
               className="flex items-center gap-1.5 h-6 px-2.5 rounded border border-amber-500 bg-amber-950/80 hover:bg-amber-900 text-amber-100 text-[11px] font-bold transition-all cursor-pointer select-none shrink-0 shadow-[0_0_10px_rgba(245,158,11,0.25)]"
-              title="A ponte Python está segurando ordens em Modo Replay. Clique aqui para DESTRAVAR imediatamente e liberar envios ao MT5!"
+              title="A ponte Python está segurando ordens (trava ativa). Clique aqui para DESTRAVAR imediatamente na conta DEMO e liberar envios ao MT5!"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              <span>🔓 DESTRAVAR MT5 (Sair do Replay)</span>
+              <span>
+                {mt5State.bridgeEnvLock
+                  ? '🔓 DESTRAVAR PONTE (DEMO)'
+                  : '🔓 DESTRAVAR MT5 (Sair do Replay)'}
+              </span>
             </button>
           )}
           {mt5State.status === 'CONNECTED' && !mt5State.bridgeOrdersBlocked && mt5State.bridgeArmed === false && (

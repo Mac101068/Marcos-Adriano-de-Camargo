@@ -33,6 +33,8 @@ interface RiskStatusPanelProps {
   asset?: AssetSpec | null;
   /** Callback opcional para destravar ordens (clique no badge de modo seguro). */
   onUnlockOrders?: () => void;
+  /** Callback explícito para travar (true) ou destravar (false) ORDERS_BLOCKED direto na ponte (DEMO). */
+  onToggleOrdersBlocked?: (blocked: boolean) => void;
 }
 
 /** Blocos de regra de risco exibidos na lista compacta. */
@@ -61,6 +63,7 @@ export const RiskStatusPanel: React.FC<RiskStatusPanelProps> = ({
   mt5State,
   asset,
   onUnlockOrders,
+  onToggleOrdersBlocked,
 }) => {
   const conn = getConnectionStatus(mt5State.status ?? 'DISCONNECTED');
   const ConnIcon = conn.icon; // JSX exige nome de componente com letra maiúscula
@@ -96,8 +99,8 @@ export const RiskStatusPanel: React.FC<RiskStatusPanelProps> = ({
 
   if (envLock) {
     rules.push({
-      label: 'Trava de Ambiente (ORDERS_BLOCKED)',
-      value: 'ATIVA — imutável pelo app',
+      label: 'Trava de Execução (ORDERS_BLOCKED)',
+      value: 'ATIVA — clique em Destravar',
       active: true,
       ok: false,
     });
@@ -190,19 +193,32 @@ export const RiskStatusPanel: React.FC<RiskStatusPanelProps> = ({
         )}
 
         <button
-          onClick={onUnlockOrders}
-          disabled={!ordersBlocked && !envLock}
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[10px] sm:text-xs font-bold leading-none transition-all cursor-pointer whitespace-nowrap ${
-            ordersBlocked
-              ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-950/80 hover:border-rose-400/70 shadow-[0_0_12px_rgba(239,68,68,0.25)]'
-              : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200 hover:bg-emerald-950/80 hover:border-emerald-400/50'
+          onClick={() => {
+            if (!isConnected) return;
+            if (ordersBlocked) {
+              if (onToggleOrdersBlocked) {
+                onToggleOrdersBlocked(false);
+              } else {
+                onUnlockOrders?.();
+              }
+            } else {
+              onToggleOrdersBlocked?.(true);
+            }
+          }}
+          disabled={!isConnected || (!ordersBlocked && !onToggleOrdersBlocked)}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[10px] sm:text-xs font-bold leading-none transition-all whitespace-nowrap ${
+            !isConnected
+              ? 'bg-rose-950/60 border-rose-500/40 text-rose-300 opacity-75 cursor-not-allowed'
+              : ordersBlocked
+                ? 'bg-rose-950/60 border-rose-500/50 text-rose-200 hover:bg-rose-900/80 hover:border-rose-400/70 shadow-[0_0_12px_rgba(239,68,68,0.25)] cursor-pointer'
+                : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200 hover:bg-amber-950/70 hover:border-amber-400/60 hover:text-amber-200 cursor-pointer'
           }`}
           title={
             !isConnected
               ? 'SEM CONEXÃO: a ponte está desconectada. Nenhuma ordem de entrada sai para o MT5. Modo forçado a SEGURO.'
               : ordersBlocked
-                ? 'MODO SEGURO: a ponte está travada (ORDERS_BLOCKED). Nenhuma ordem de entrada sai para o MT5.'
-                : 'MODO OPERACIONAL: ordens de entrada estão liberadas.'
+                ? 'PONTE TRAVADA (ORDERS_BLOCKED): nenhuma ordem de entrada sai para o MT5. Clique para DESTRAVAR na conta DEMO sem reiniciar a ponte.'
+                : 'PONTE LIBERADA: ordens de entrada permitidas na conta DEMO. Clique para TRAVAR a ponte imediatamente.'
           }
         >
           {!isConnected ? (
@@ -214,13 +230,16 @@ export const RiskStatusPanel: React.FC<RiskStatusPanelProps> = ({
           ) : ordersBlocked ? (
             <>
               <Lock className="w-3 h-3 text-rose-400 shrink-0" />
-              <span className="text-rose-200">MODO SEGURO</span>
-              <span className="text-rose-400/90 text-[9px] font-mono">ORDENS BLOQUEADAS</span>
+              <span className="text-rose-200">PONTE TRAVADA</span>
+              <span className="text-amber-300 text-[9px] font-mono">· DESTRAVAR</span>
             </>
           ) : (
             <>
               <Unlock className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span className="text-emerald-200">MODO OPERACIONAL</span>
+              <span className="text-emerald-200">PONTE LIBERADA</span>
+              {onToggleOrdersBlocked && (
+                <span className="text-emerald-400/80 text-[9px] font-mono">· TRAVAR</span>
+              )}
             </>
           )}
         </button>

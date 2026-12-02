@@ -866,11 +866,12 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
 
 
 
-  const backtestSymbol = asset?.id === 'WDO' ? 'WDOZ26' : asset?.id === 'BTCBR' ? 'BITX26' : 'WINZ26';
+  const backtestPrefix = asset?.id === 'WDO' ? 'WDO' : asset?.id === 'BTCBR' ? 'BIT' : 'WIN';
+  const backtestSymbol = asset?.activeContract || backtestPrefix;
 
   const pregoesLocais = React.useMemo(
-    () => localPregoes.filter((pregao) => pregao.symbol === backtestSymbol),
-    [localPregoes, backtestSymbol]
+    () => localPregoes.filter((pregao) => pregao.symbol.toUpperCase().startsWith(backtestPrefix)),
+    [localPregoes, backtestPrefix]
   );
 
   // Quando a ponte entrega o catálogo, abre no pregão local mais recente do ativo.

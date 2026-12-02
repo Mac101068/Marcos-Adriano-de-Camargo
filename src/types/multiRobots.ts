@@ -1,3 +1,5 @@
+import { getActiveB3Contract } from '../utils/b3Contracts';
+
 export type MultiRobotId = 'WIN' | 'WDO' | 'BIT';
 export type RobotExecutionMode = 'COPILOT' | 'AUTO' | 'SHADOW' | 'OFF';
 
@@ -19,7 +21,7 @@ export const MULTI_ROBOTS: Record<MultiRobotId, MultiRobotSpec> = {
   WIN: {
     id: 'WIN',
     label: 'Mini-Índice',
-    symbol: 'WINZ26',
+    symbol: getActiveB3Contract('WIN'),
     magic: 150101,
     boxPoints: 50,
     scaleLabel: '10R',
@@ -32,7 +34,7 @@ export const MULTI_ROBOTS: Record<MultiRobotId, MultiRobotSpec> = {
   WDO: {
     id: 'WDO',
     label: 'Mini-Dólar',
-    symbol: 'WDOZ26',
+    symbol: getActiveB3Contract('WDO'),
     magic: 150201,
     boxPoints: 2.5,
     scaleLabel: '2.5R',
@@ -45,7 +47,7 @@ export const MULTI_ROBOTS: Record<MultiRobotId, MultiRobotSpec> = {
   BIT: {
     id: 'BIT',
     label: 'Bitcoin B3',
-    symbol: 'BITX26',
+    symbol: getActiveB3Contract('BIT'),
     magic: 150301,
     boxPoints: 100,
     scaleLabel: '100R',
@@ -56,6 +58,16 @@ export const MULTI_ROBOTS: Record<MultiRobotId, MultiRobotSpec> = {
     pointValue: 0.1,
   },
 };
+
+export function updateMultiRobotsSymbols(
+  contracts?: Partial<Record<'WIN' | 'WDO' | 'BIT' | 'BTCBR', string>> | null
+): void {
+  if (!contracts || typeof contracts !== 'object') return;
+  if (contracts.WIN) MULTI_ROBOTS.WIN.symbol = String(contracts.WIN).toUpperCase().trim();
+  if (contracts.WDO) MULTI_ROBOTS.WDO.symbol = String(contracts.WDO).toUpperCase().trim();
+  const bitSym = contracts.BIT || contracts.BTCBR;
+  if (bitSym) MULTI_ROBOTS.BIT.symbol = String(bitSym).toUpperCase().trim();
+}
 
 export interface AssetSignalState {
   symbol: string;
