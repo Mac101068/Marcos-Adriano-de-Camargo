@@ -417,11 +417,11 @@ checar("MERCADO com res=None retorna False", ok_mkt_none, False)
 linhas_mkt_none = [r for r in ler_ordens() if r["acao"] == "MERCADO" and "MT5_SEM_RESPOSTA" in r["motivo"]]
 checar("MERCADO com res=None grava linha na trilha", len(linhas_mkt_none), 1)
 
-# 5. Estratégia desativada (magic 150301) deixa linha ESTRATEGIA_DESATIVADA na trilha
-ok_dis, mot_dis = mgr2.execute_market_order("BUY", comment="MAE_1267", magic=150301, box_index=1267, preco_box=5000.0, acao="ORDEM_MAE_S6")
+# 5. Estratégia desativada (magic não listado 888888) deixa linha ESTRATEGIA_DESATIVADA na trilha
+ok_dis, mot_dis = mgr2.execute_market_order("BUY", comment="MAE_1267", magic=888888, box_index=1267, preco_box=5000.0, acao="ORDEM_MAE_S6")
 checar("ESTRATÉGIA DESATIVADA retorna False", (ok_dis, mot_dis), (False, "STRATEGY_DISABLED"))
-linhas_dis = [r for r in ler_ordens() if "ESTRATEGIA_DESATIVADA" in r["motivo"] and r["magic"] == "150301"]
-checar("ESTRATÉGIA DESATIVADA grava linha na trilha com magic=150301", len(linhas_dis), 1)
+linhas_dis = [r for r in ler_ordens() if "ESTRATEGIA_DESATIVADA" in r["motivo"] and r["magic"] == "888888"]
+checar("ESTRATÉGIA DESATIVADA grava linha na trilha com magic=888888", len(linhas_dis), 1)
 
 # 6. LIMIT PIRÂMIDE com nível já alcançado grava LIMIT_NIVEL_JA_ALCANCADO na trilha
 ponte.mt5 = _Mt5Vivo([])

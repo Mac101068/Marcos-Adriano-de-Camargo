@@ -116,8 +116,9 @@ except Exception as _mc_exc:
 # CONFIGURAÇÃO DE ESTRATÉGIAS (True = Ativo, False = Desativado)
 # ==============================================================================
 STRATEGY_ENABLED = {
-    102030: False,   # DESATIVADO: Performance negativa consistente
-    150101: False,   # DESATIVADO: Performance negativa
+    102030: True,    # ATIVADO: Robô Principal (Tela)
+    150101: True,    # ATIVADO: Robô Principal WIN
+    150301: True,    # ATIVADO: Robô Principal BIT
     26092301: True,  # ATIVADO: Com Hard Cap de proteção
     150201: True,    # ATIVADO: Varal Manual Compra (positivo)
     150202: True,    # ATIVADO: Varal Manual Venda (em teste)
@@ -206,12 +207,12 @@ SUPPORTED_ASSETS = {
         "min_delta": 35,
         "magic": 150301,
         "contracts": 1,
-        "sl_points": 200.0,
+        "sl_points": 250.0,
         "tp_points": 400.0,
         "partial_points": 200.0,
         "pyramid_contracts": 1,
-        "pyramid_tp_points": 100.0,
-        "pyramid_sl_points": 100.0,
+        "pyramid_tp_points": 120.0,
+        "pyramid_sl_points": 250.0,
         "max_pyramids": 3,
         "breakeven_offset_ticks": 1,
         "max_spread_ticks": 3,
@@ -230,12 +231,12 @@ SUPPORTED_ASSETS = {
         "min_delta": 35,
         "magic": 150301,
         "contracts": 1,
-        "sl_points": 200.0,
+        "sl_points": 250.0,
         "tp_points": 400.0,
         "partial_points": 200.0,
         "pyramid_contracts": 1,
-        "pyramid_tp_points": 100.0,
-        "pyramid_sl_points": 100.0,
+        "pyramid_tp_points": 120.0,
+        "pyramid_sl_points": 250.0,
         "max_pyramids": 3,
         "breakeven_offset_ticks": 1,
         "max_spread_ticks": 3,
@@ -4098,7 +4099,7 @@ def fetch_mt5_deals(limit=1000, days=30):
 
         past = datetime.now() - timedelta(days=days)
 
-        deals = mt5.history_deals_get(past, datetime.now())
+        deals = mt5.history_deals_get(past, datetime.now() + timedelta(days=1))
 
         if not deals:
 
