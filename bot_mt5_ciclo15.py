@@ -878,7 +878,7 @@ EVAL_CONFIGS = {
         "close_all_on_flip": CLOSE_ALL_ON_FLIP,
         "main_breakeven_on_pyr_tp": MAIN_BREAKEVEN_ON_PYR_TP,
         "pyramid_entry_market_on_close": PYRAMID_ENTRY_TYPE == "MARKET_ON_CLOSE",
-        "sl_points": 200,
+        "sl_points": 250,
         "tp_points": 400,
         "breakeven_offset_points": 20,
     },
@@ -4025,6 +4025,7 @@ def apply_ea_config(payload, asset_key=None):
     _num("stopLossPoints", "sl_points", float)
     _num("takeProfitPoints", "tp_points", float)
     _num("breakevenOffsetPoints", "breakeven_offset_points", float)
+    _num("maxPyramids", "max_pyramids", int)
 
     # Propaga o lookback de boxes para todos os motores de regime ativos
     if "regime_lookback" in target_cfg:
