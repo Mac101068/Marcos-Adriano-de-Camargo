@@ -132,16 +132,20 @@ print("\n=== G. SYNC_EA_CONFIG: a tela manda nas regras ===")
 ENGINES["WINZ26"] = novo_motor(150)
 apply_ea_config({
     "symbol": "WINZ26",
+    "boxPoints": 75,
     "minDeltaThreshold": 250,
     "adaptiveThresholdEnabled": False,
     "consolidationFilterEnabled": True,
     "exhaustionFilterEnabled": True,
     "strategyMode": "PULLBACK_RETEST",
+    "pyramidEntryType": "BOX_50_LIMIT",
 })
 check("tela controla o modo adaptativo (tela pediu False)", EVAL_CONFIG["adaptive"], False)
 check("EVAL_CONFIG.strategy_mode veio da tela", EVAL_CONFIG["strategy_mode"], "PULLBACK_RETEST")
 check("EVAL_CONFIG.exhaustion_enabled veio da tela", EVAL_CONFIG["exhaustion_enabled"], True)
 check("base de Delta do WINZ26 sincroniza o valor enviado pela tela (250)", ENGINES["WINZ26"].min_delta_threshold, 250)
+check("boxPoints do WINZ26 sincroniza com a tela (75 = 15R)", ENGINES["WINZ26"].box_points, 75.0)
+check("pyramidEntryType=BOX_50_LIMIT desliga entrada a mercado na ponte", EVAL_CONFIG["pyramid_entry_market_on_close"], False)
 apply_ea_config({"strategyMode": "PYRAMID_FLOW_CONFLUENCE", "adaptiveThresholdEnabled": True, "exhaustionFilterEnabled": False})
 check("SYNC parcial não zera os demais filtros", EVAL_CONFIG["consolidation_enabled"], True)
 
@@ -154,7 +158,7 @@ check("ER máximo = 0,35", CONFIG_ORIGINAL["consolidation_er_max"], 0.35)
 check("exaustão ligada por padrão", CONFIG_ORIGINAL["exhaustion_enabled"], True)
 check("piso estático = 300", CONFIG_ORIGINAL["pyramid_static_floor"], 300)
 check("teto anti-clímax = 3200", CONFIG_ORIGINAL["max_delta_ceiling"], 3200)
-check("filtro de tendência do fluxo desligado por padrão", CONFIG_ORIGINAL["flow_trend_filter"], False)
+check("filtro de tendência do fluxo ligado por padrão (alinhado à tela)", CONFIG_ORIGINAL["flow_trend_filter"], True)
 check("janela padrão do filtro de fluxo = 20 boxes", CONFIG_ORIGINAL["flow_trend_lookback"], 20)
 
 for k, v in CONFIG_ORIGINAL.items():

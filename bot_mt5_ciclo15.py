@@ -55,6 +55,7 @@ try:
     from auditoria_diario import (
         registrar_box as audit_registrar_box,
         registrar_ordem as audit_registrar_ordem,
+        registrar_anomalia_fita as audit_registrar_anomalia_fita,
         salvar_deals_mt5 as audit_salvar_deals,
         salvar_snapshot_conta as audit_salvar_conta,
     )
@@ -155,16 +156,16 @@ SUPPORTED_ASSETS = {
         "decimals": 0,
         "tick_size": 5.0,
         "point_value": 0.2,
-        "box_points": 50.0,
+        "box_points": 75.0,
         "min_delta": 300,
         "magic": 150101,
         "contracts": 2,
-        "sl_points": 50.0,
-        "tp_points": 100.0,
-        "partial_points": 50.0,
+        "sl_points": 115.0,
+        "tp_points": 225.0,
+        "partial_points": 75.0,
         "pyramid_contracts": 1,
-        "pyramid_tp_points": 50.0,
-        "pyramid_sl_points": 50.0,
+        "pyramid_tp_points": 75.0,
+        "pyramid_sl_points": 115.0,
         "max_pyramids": 1,
         "breakeven_offset_ticks": 1,
         "max_spread_ticks": 3,
@@ -714,7 +715,7 @@ CLOSE_ALL_ON_FLIP = True
 
 
 
-PYRAMID_ENTRY_TYPE = "MARKET_ON_CLOSE"
+PYRAMID_ENTRY_TYPE = "BOX_50_LIMIT"
 
 MAIN_BREAKEVEN_ON_PYR_TP = True
 
@@ -730,7 +731,7 @@ PULLBACK_MAX_BOXES_WAIT = 2
 
 
 
-BOX_POINTS = 50
+BOX_POINTS = 75
 
 MIN_DELTA_THRESHOLD = 150
 
@@ -766,9 +767,14 @@ EXHAUSTION_DELTA_RATIO = 0.7
 # Teto anti-estouro (clímax institucional): deltas isolados absurdos acima deste teto são filtrados
 MAX_DELTA_CEILING = 3200
 
-STOP_LOSS_POINTS = 50
-TAKE_PROFIT_POINTS = 100
+STOP_LOSS_POINTS = 115
+TAKE_PROFIT_POINTS = 225
 BREAKEVEN_OFFSET_POINTS = 5
+
+# Trava pós-trade StoplossGuard (independente do sinal): pausa após N stops consecutivos
+STOPLOSS_GUARD_ENABLED = True
+STOPLOSS_GUARD_MAX_CONSECUTIVE = 2
+STOPLOSS_GUARD_COOLDOWN_MINUTES = 20
 
 def resolve_asset_key(symbol_or_key: str = None) -> str:
     s = (symbol_or_key or "").upper()
@@ -795,7 +801,7 @@ EVAL_CONFIGS = {
         "consolidation_er_max": CONSOLIDATION_ER_MAX,
         "exhaustion_enabled": EXHAUSTION_FILTER_ENABLED,
         "exhaustion_ratio": EXHAUSTION_DELTA_RATIO,
-        "flow_trend_filter": False,
+        "flow_trend_filter": True,
         "flow_trend_lookback": 20,
         "anti_climax_filter_enabled": False,
         "anti_climax_min_score": 4,
@@ -829,7 +835,7 @@ EVAL_CONFIGS = {
         "consolidation_er_max": CONSOLIDATION_ER_MAX,
         "exhaustion_enabled": EXHAUSTION_FILTER_ENABLED,
         "exhaustion_ratio": EXHAUSTION_DELTA_RATIO,
-        "flow_trend_filter": False,
+        "flow_trend_filter": True,
         "flow_trend_lookback": 20,
         "anti_climax_filter_enabled": True,
         "anti_climax_min_score": 4,
@@ -863,7 +869,7 @@ EVAL_CONFIGS = {
         "consolidation_er_max": CONSOLIDATION_ER_MAX,
         "exhaustion_enabled": EXHAUSTION_FILTER_ENABLED,
         "exhaustion_ratio": EXHAUSTION_DELTA_RATIO,
-        "flow_trend_filter": False,
+        "flow_trend_filter": True,
         "flow_trend_lookback": 20,
         "anti_climax_filter_enabled": False,
         "anti_climax_min_score": 4,
@@ -896,9 +902,9 @@ def get_eval_config(symbol_or_key: str = None) -> dict:
 
 
 
-STOP_LOSS_POINTS = 50
+STOP_LOSS_POINTS = 115
 
-TAKE_PROFIT_POINTS = 100
+TAKE_PROFIT_POINTS = 225
 
 
 
@@ -2377,9 +2383,16 @@ class MT5OrderManager:
         self.close_all_on_flip = bool(CLOSE_ALL_ON_FLIP)
         self.main_breakeven_on_pyr_tp = bool(MAIN_BREAKEVEN_ON_PYR_TP)
         self.pyramid_entry_market_on_close = bool(PYRAMID_ENTRY_TYPE == "MARKET_ON_CLOSE")
-        self.sl_points = float(STOP_LOSS_POINTS)
-        self.tp_points = float(TAKE_PROFIT_POINTS)
+        spec = get_asset_spec(symbol)
+        self.sl_points = float(spec.get("sl_points", STOP_LOSS_POINTS))
+        self.tp_points = float(spec.get("tp_points", TAKE_PROFIT_POINTS))
         self.breakeven_offset_points = float(BREAKEVEN_OFFSET_POINTS)
+        # ── Trava pós-trade StoplossGuard (cooldown após stops consecutivos) ──
+        self.stoploss_guard_enabled = bool(STOPLOSS_GUARD_ENABLED)
+        self.stoploss_guard_max_consecutive = int(STOPLOSS_GUARD_MAX_CONSECUTIVE)
+        self.stoploss_guard_cooldown_sec = int(STOPLOSS_GUARD_COOLDOWN_MINUTES) * 60
+        self.stoploss_guard_reset_ts = 0.0
+        self.last_schedule_block_reason = ""
 
 
 
@@ -2446,8 +2459,64 @@ class MT5OrderManager:
         self.daily_pnl = round(realized_pnl + floating_pnl, 2)
         return self.daily_pnl
 
-    def check_risk_limits(self):
-        """Verifica se o robô atingiu o teto diário de perda ou meta de lucro."""
+    def check_stoploss_guard(self, now_ts=None):
+        """Trava pós-trade independente do sinal: pausa entradas por cooldown após N stops seguidos."""
+        if not getattr(self, "stoploss_guard_enabled", True):
+            return True, "OK"
+        max_consec = int(getattr(self, "stoploss_guard_max_consecutive", STOPLOSS_GUARD_MAX_CONSECUTIVE) or 0)
+        cooldown_sec = int(getattr(self, "stoploss_guard_cooldown_sec", STOPLOSS_GUARD_COOLDOWN_MINUTES * 60) or 0)
+        if max_consec <= 0 or cooldown_sec <= 0:
+            return True, "OK"
+
+        now_epoch = float(now_ts) if now_ts is not None else time.time()
+        now_dt = datetime.fromtimestamp(now_epoch)
+        start_of_day = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        deal_entry_out = getattr(mt5, "DEAL_ENTRY_OUT", 1)
+        reset_ts = float(getattr(self, "stoploss_guard_reset_ts", 0.0) or 0.0)
+
+        with MT5_LOCK:
+            deals = mt5.history_deals_get(start_of_day, now_dt)
+
+        closed_deals = []
+        for d in (deals or []):
+            if int(getattr(d, "magic", -1)) != int(self.magic_number):
+                continue
+            if str(getattr(d, "symbol", "")) != str(self.symbol):
+                continue
+            d_time = float(getattr(d, "time", 0) or 0)
+            if d_time < reset_ts:
+                continue
+            entry_val = getattr(d, "entry", None)
+            profit_val = float(getattr(d, "profit", 0.0) or 0.0)
+            if entry_val == deal_entry_out or profit_val != 0.0:
+                net_pnl = profit_val + float(getattr(d, "commission", 0.0) or 0.0) + float(getattr(d, "swap", 0.0) or 0.0)
+                closed_deals.append((d_time, net_pnl))
+
+        if len(closed_deals) < max_consec:
+            return True, "OK"
+
+        closed_deals.sort(key=lambda item: item[0])
+        consec_losses = 0
+        last_loss_ts = 0.0
+        for d_time, net_pnl in reversed(closed_deals):
+            if net_pnl < 0.0:
+                consec_losses += 1
+                if last_loss_ts == 0.0:
+                    last_loss_ts = d_time
+            else:
+                break
+
+        if consec_losses >= max_consec and last_loss_ts > 0.0:
+            elapsed = now_epoch - last_loss_ts
+            if 0.0 <= elapsed < cooldown_sec:
+                rem = int(cooldown_sec - elapsed)
+                rem_m, rem_s = divmod(rem, 60)
+                return False, f"STOPLOSS_GUARD_COOLDOWN | {consec_losses} stops seguidos | faltam {rem_m}m{rem_s:02d}s"
+
+        return True, "OK"
+
+    def check_risk_limits(self, now_ts=None):
+        """Verifica teto diário de perda/ganho e StoplossGuard (cooldown pós-stops)."""
         spec = get_asset_spec(self.symbol)
         max_loss = float(spec.get("max_daily_loss", MAX_DAILY_LOSS))
         max_gain = float(spec.get("max_daily_profit", MAX_DAILY_PROFIT))
@@ -2469,14 +2538,19 @@ class MT5OrderManager:
                 print(f"🎉 [TRAVA DE GANHO DIÁRIA [{self.symbol}]] Meta de Lucro atingida! PnL={current_pnl:.2f} >= +{max_gain:.2f}. Protegendo capital!", flush=True)
             return False, f"META_DIARIA_BATIDA (PnL R$ {current_pnl:.2f})"
 
+        can_guard, guard_reason = self.check_stoploss_guard(now_ts=now_ts)
+        if not can_guard:
+            return False, guard_reason
+
         return True, "OK"
 
     def reset_risk_locks(self):
-        """Rearma as travas de perda e ganho para permitir que o robô volte a operar."""
+        """Rearma as travas de perda, ganho e StoplossGuard para permitir que o robô volte a operar."""
         self.is_loss_locked = False
         self.is_gain_locked = False
         self.risk_override = True
-        print(f"🔓 [RISCO RESETADO [{self.symbol}]] Travas de perda/ganho rearmadas pelo operador.", flush=True)
+        self.stoploss_guard_reset_ts = time.time()
+        print(f"🔓 [RISCO RESETADO [{self.symbol}]] Travas de perda/ganho/cooldown rearmadas pelo operador.", flush=True)
 
     def update_trailing_stop_box(self, box):
         """Trailing Stop Caixa a Caixa: move o Stop Loss a cada box fechado a favor da tendência."""
@@ -2561,42 +2635,48 @@ class MT5OrderManager:
                 self.day_close_executed = False
 
             if now_hm < START_TIME or now_hm >= STOP_ENTRIES_TIME:
+                self.last_schedule_block_reason = "BLOQUEADO_POR_HORARIO"
                 return False, False
 
         can_trade_risk, risk_reason = self.check_risk_limits()
         if not can_trade_risk:
+            self.last_schedule_block_reason = risk_reason
             print(f"🛑 [TRAVA DE RISCO [{self.symbol}]] Entrada bloqueada: {risk_reason}", flush=True)
             return False, False
 
+        self.last_schedule_block_reason = ""
         return True, False
 
 
 
     def place_pullback_limit_order(self, signal, box, comment="", tick_time_msc=None):
+        eff_sl = float(getattr(self, "sl_points", STOP_LOSS_POINTS) or STOP_LOSS_POINTS)
+        eff_tp = float(getattr(self, "tp_points", TAKE_PROFIT_POINTS) or TAKE_PROFIT_POINTS)
         can_trade, _ = self.check_schedule(tick_time_msc=tick_time_msc)
         box_idx = box.get("index", "") if isinstance(box, dict) else ""
         preco_box = box.get("close") if isinstance(box, dict) else None
         if not can_trade:
+            motivo_blk = getattr(self, "last_schedule_block_reason", "") or "BLOQUEADO_POR_HORARIO"
             self._audit_ordem("LIMIT_PULLBACK", signal, self.contracts, preco_box, None, None, None, None,
-                              False, "BLOQUEADO_POR_HORARIO", box_idx, STOP_LOSS_POINTS, TAKE_PROFIT_POINTS)
+                              False, motivo_blk, box_idx, eff_sl, eff_tp)
             return False, 0, 0.0
 
         mt5.symbol_select(self.symbol, True)
         sym_info = mt5.symbol_info(self.symbol)
         if not sym_info:
             self._audit_ordem("LIMIT_PULLBACK", signal, self.contracts, preco_box, None, None, None, None,
-                              False, f"SIMBOLO_INEXISTENTE | {self.symbol}", box_idx, STOP_LOSS_POINTS, TAKE_PROFIT_POINTS)
+                              False, f"SIMBOLO_INEXISTENTE | {self.symbol}", box_idx, eff_sl, eff_tp)
             return False, 0, 0.0
 
         limit_price = normalize_symbol_price(self.calculate_pullback_price(signal, box), sym_info)
         if signal == "BUY":
             order_type = mt5.ORDER_TYPE_BUY_LIMIT
-            sl_price = normalize_symbol_price(limit_price - float(STOP_LOSS_POINTS), sym_info) if STOP_LOSS_POINTS > 0 else 0.0
-            tp_price = normalize_symbol_price(limit_price + float(TAKE_PROFIT_POINTS), sym_info) if TAKE_PROFIT_POINTS > 0 else 0.0
+            sl_price = normalize_symbol_price(limit_price - eff_sl, sym_info) if eff_sl > 0 else 0.0
+            tp_price = normalize_symbol_price(limit_price + eff_tp, sym_info) if eff_tp > 0 else 0.0
         else:
             order_type = mt5.ORDER_TYPE_SELL_LIMIT
-            sl_price = normalize_symbol_price(limit_price + float(STOP_LOSS_POINTS), sym_info) if STOP_LOSS_POINTS > 0 else 0.0
-            tp_price = normalize_symbol_price(limit_price - float(TAKE_PROFIT_POINTS), sym_info) if TAKE_PROFIT_POINTS > 0 else 0.0
+            sl_price = normalize_symbol_price(limit_price + eff_sl, sym_info) if eff_sl > 0 else 0.0
+            tp_price = normalize_symbol_price(limit_price - eff_tp, sym_info) if eff_tp > 0 else 0.0
 
         order_tag = sanitize_mt5_comment(f"{ORDER_COMMENT} {signal[:1]}#{box_idx}")
 
@@ -2660,8 +2740,9 @@ class MT5OrderManager:
 
         can_trade, _ = self.check_schedule(tick_time_msc=tick_time_msc)
         if not can_trade:
+            motivo_blk = getattr(self, "last_schedule_block_reason", "") or "BLOQUEADO_POR_HORARIO"
             self._audit_ordem("LIMIT_PIRAMIDE", signal, use_volume, preco_box, None, None, None, None,
-                              False, "BLOQUEADO_POR_HORARIO", box_idx, sl_points, tp_points)
+                              False, motivo_blk, box_idx, sl_points, tp_points)
             return False, 0, 0.0
 
         mt5.symbol_select(self.symbol, True)
@@ -4022,10 +4103,35 @@ def apply_ea_config(payload, asset_key=None):
     _bool("closeAllOnFlowFlip", "close_all_on_flip")
     _bool("moveMainToBreakevenOnPyramidTp", "main_breakeven_on_pyr_tp")
     _bool("pyramidEntryTypeMarketOnClose", "pyramid_entry_market_on_close")
+    if payload.get("pyramidEntryType"):
+        global PYRAMID_ENTRY_TYPE
+        pet = str(payload["pyramidEntryType"]).upper()
+        is_mkt = (pet == "MARKET_ON_CLOSE")
+        if target_cfg.get("pyramid_entry_market_on_close") != is_mkt:
+            target_cfg["pyramid_entry_market_on_close"] = is_mkt
+            changed.append(f"pyramid_entry_market_on_close={is_mkt}")
+        if target_cfg is not EVAL_CONFIG and (ak == resolve_asset_key(SYMBOL) or ak == "WIN"):
+            EVAL_CONFIG["pyramid_entry_market_on_close"] = is_mkt
+        if pet in ("BOX_50_LIMIT", "BOX_OPEN_LIMIT", "MARKET_ON_CLOSE") and ak == "WIN":
+            PYRAMID_ENTRY_TYPE = pet
     _num("stopLossPoints", "sl_points", float)
     _num("takeProfitPoints", "tp_points", float)
     _num("breakevenOffsetPoints", "breakeven_offset_points", float)
     _num("maxPyramids", "max_pyramids", int)
+
+    # Sincroniza boxPoints (ex.: 15R = 75 pts) no spec e no motor Renko ativo
+    if payload.get("boxPoints") is not None:
+        try:
+            bp_val = float(payload["boxPoints"])
+        except (TypeError, ValueError):
+            bp_val = 0.0
+        if bp_val > 0:
+            if ak in SUPPORTED_ASSETS and float(SUPPORTED_ASSETS[ak].get("box_points", 0.0)) != bp_val:
+                SUPPORTED_ASSETS[ak]["box_points"] = bp_val
+                changed.append(f"box_points[{ak}]={bp_val}")
+            if sym in ENGINES and float(ENGINES[sym].box_points) != bp_val:
+                ENGINES[sym].box_points = bp_val
+                changed.append(f"engine_box[{sym}]={bp_val}")
 
     # Propaga o lookback de boxes para todos os motores de regime ativos
     if "regime_lookback" in target_cfg:
@@ -6024,6 +6130,43 @@ def cursor_seguinte(s, raw_msc):
     return oc
 
 
+def avaliar_salto_cursor(ultimo_msc, ref_msc, limiar_gap_ms=2500, recuo_ms=500):
+    """Avalia se o cursor ficou atrasado acima do limiar e precisa de catch-up explícito."""
+    ultimo = int(ultimo_msc or 0)
+    ref = int(ref_msc or 0)
+    if ultimo <= 0 or ref <= ultimo:
+        return False, ultimo, 0
+    lag_ms = ref - ultimo
+    if lag_ms > int(limiar_gap_ms):
+        novo_cursor = max(ultimo, ref - int(recuo_ms))
+        return True, novo_cursor, lag_ms
+    return False, ultimo, lag_ms
+
+
+def montar_tick_stream(symbol, raw_msc, occ, price, volume, aggressor, ts_init_msc=None):
+    """Monta o payload de tick enviado via WebSocket com ID único por ocorrência no milissegundo.
+
+    Incluir `occ` evita colisão de IDs em horários de pico na B3 (vários negócios no mesmo ms),
+    onde o deduplicador por `id` da interface descartaria ticks reais simultâneos.
+    """
+    ts_msc = int(raw_msc) + MT5_BRT_OFFSET_MSC
+    occ_i = int(occ or 0)
+    ts_init = int(ts_init_msc) if ts_init_msc is not None else int(time.time() * 1000)
+    return {
+        "id": f"mt5-{symbol}-{ts_msc}-{occ_i}",
+        "symbol": symbol,
+        "timestamp": ts_msc,
+        "ts_init": ts_init,
+        "timeStr": datetime.fromtimestamp(ts_msc / 1000).strftime('%H:%M:%S.%f')[:-3],
+        "price": price,
+        "volume": volume,
+        "aggressor": aggressor,
+    }
+
+
+_LAST_BATCH_SAT_AUDIT = {}
+
+
 async def mt5_stream_loop():
     global LAST_TICK_TIMES, LAST_TICK_OCC, RENKO_ENGINE, ENGINES, ORDER_MANAGERS
     for s in STREAM_SYMBOLS:
@@ -6063,9 +6206,20 @@ async def mt5_stream_loop():
                 ultimo_msc = LAST_TICK_TIMES.get(s, 0)
                 ref_msc = int(getattr(ref, 'time_msc', 0) or (int(ref.time) * 1000))
                 # ⏩ Anti-Lag Catch-up: se o cursor ficou mais de 2.5s para trás do MT5 real,
-                # salta para os últimos 500ms para eliminar acúmulo de atraso e sincronizar
-                if ultimo_msc > 0 and (ref_msc - ultimo_msc) > 2500:
-                    definir_cursor_ticks(s, ref_msc - 500)
+                # salta para os últimos 500ms para eliminar acúmulo de atraso e REGISTRA o gap
+                houve_gap, novo_cursor_msc, lag_ms = avaliar_salto_cursor(ultimo_msc, ref_msc)
+                if houve_gap:
+                    print(f"⚠️ [STREAM {s}] gap detectado ({lag_ms} ms): saltando cursor {ultimo_msc} -> {novo_cursor_msc}", flush=True)
+                    if AUDITORIA_ENABLED:
+                        try:
+                            audit_registrar_anomalia_fita(
+                                s, "STREAM_GAP_CATCHUP", ultimo_msc, novo_cursor_msc, lag_ms,
+                                detalhe=f"ref_msc={ref_msc}", fonte="VIVO"
+                            )
+                        except Exception:
+                            pass
+                    definir_cursor_ticks(s, novo_cursor_msc)
+                    ultimo_msc = novo_cursor_msc
                     anchor_sec = int(ref.time)
                 else:
                     anchor_sec = anchor_da_consulta(s, int(ref.time))
@@ -6077,6 +6231,17 @@ async def mt5_stream_loop():
                     if len(ticks) >= TICK_BATCH_MAX:
                         print(f"⚠️ [STREAM {s}] lote cheio ({TICK_BATCH_MAX}): pode haver tick além do cap",
                               flush=True)
+                        now_mono = time.monotonic()
+                        if AUDITORIA_ENABLED and (now_mono - _LAST_BATCH_SAT_AUDIT.get(s, 0.0) >= 5.0):
+                            _LAST_BATCH_SAT_AUDIT[s] = now_mono
+                            try:
+                                audit_registrar_anomalia_fita(
+                                    s, "STREAM_BATCH_SATURATED", ultimo_msc, ref_msc,
+                                    max(0, ref_msc - ultimo_msc),
+                                    detalhe=f"len={len(ticks)} cap={TICK_BATCH_MAX}", fonte="VIVO"
+                                )
+                            except Exception:
+                                pass
                     eng = get_or_create_engine(s)
                     mgr = get_or_create_order_manager(s)
                     corte = cursor_de_ingestao(ticks, ultimo_msc, LAST_TICK_OCC.get(s))
@@ -6084,13 +6249,22 @@ async def mt5_stream_loop():
                         ref_msc = int(getattr(ref, 'time_msc', 0) or (int(ref.time) * 1000))
                         if ref_msc > ultimo_msc + 2000:
                             # Reancoragem automática anti-starvation: impede que o loop fique preso no mesmo lote de 5000 ticks
+                            if AUDITORIA_ENABLED:
+                                try:
+                                    audit_registrar_anomalia_fita(
+                                        s, "STREAM_REANCHOR_STARVATION", ultimo_msc, ref_msc,
+                                        ref_msc - ultimo_msc,
+                                        detalhe=f"corte={corte} len={len(ticks)}", fonte="VIVO"
+                                    )
+                                except Exception:
+                                    pass
                             definir_cursor_ticks(s, ref_msc)
                         continue
 
                     batch_ticks = []
                     for tick in ticks[corte:]:
                         raw_msc = int(tick['time_msc'])
-                        cursor_seguinte(s, raw_msc)
+                        occ = cursor_seguinte(s, raw_msc)
 
                         price = _tick_price(tick)
                         if price <= 0:
@@ -6098,18 +6272,11 @@ async def mt5_stream_loop():
                         volume = int(_field(tick, "volume", 0) or _field(tick, "volume_real", 0) or 1)
                         flags = int(tick['flags'])
                         aggressor = "BUY" if (flags & mt5.TICK_FLAG_BUY) else ("SELL" if (flags & mt5.TICK_FLAG_SELL) else "CROSS")
-                        ts_msc = raw_msc + MT5_BRT_OFFSET_MSC
+                        tick_payload = montar_tick_stream(s, raw_msc, occ, price, volume, aggressor)
+                        ts_msc = tick_payload["timestamp"]
                         LAST_TAPE_TIME_MSC[s] = ts_msc
 
-                        batch_ticks.append({
-                            "id": f"mt5-{s}-{ts_msc}",
-                            "symbol": s,
-                            "timestamp": ts_msc,
-                            "timeStr": datetime.fromtimestamp(ts_msc / 1000).strftime('%H:%M:%S.%f')[:-3],
-                            "price": price,
-                            "volume": volume,
-                            "aggressor": aggressor
-                        })
+                        batch_ticks.append(tick_payload)
 
                         # O motor Renko de CADA ativo processa o tick concorrentemente
                         new_box, signal, reason = eng.process_tick(price, volume, aggressor, ts_msc)

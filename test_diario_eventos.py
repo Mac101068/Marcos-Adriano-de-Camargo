@@ -31,7 +31,9 @@ from auditoria_diario import (
     PASTA_AUDITORIA,
     EVENTOS_CAMPOS,
     ORDENS_CAMPOS,
+    ANOMALIAS_FITA_CAMPOS,
     registrar_box,
+    registrar_anomalia_fita,
     carregar_eventos,
 )
 
@@ -59,7 +61,9 @@ ponte.EVAL_CONFIG.update({
     "adaptive": False,
     "consolidation_enabled": False,
     "exhaustion_enabled": False,
+    "flow_trend_filter": False,
     "strategy_mode": "PYRAMID_FLOW_CONFLUENCE",
+    "pyramid_entry_market_on_close": True,
 })
 ponte.TRADING_HOURS_ENABLED = False
 
@@ -434,6 +438,99 @@ finally:
 checar("LIMIT PIRÂMIDE já alcançado retorna False", ok_alc, False)
 linhas_alc = [r for r in ler_ordens() if r["acao"] == "LIMIT_PIRAMIDE" and "LIMIT_NIVEL_JA_ALCANCADO" in r["motivo"]]
 checar("LIMIT PIRÂMIDE já alcançado grava linha na trilha", len(linhas_alc), 1)
+
+print("\n=== G. Integridade da fita ao vivo: IDs únicos no mesmo ms e registro de gaps ===")
+
+# 1. 10 ticks no mesmo milissegundo geram 10 IDs distintos (0 colisões no deduplicador da tela)
+ponte.LAST_TICK_TIMES.pop(SIMBOLO, None)
+ponte.LAST_TICK_OCC.pop(SIMBOLO, None)
+raw_mesmo_ms = 1764700000123
+ids_mesmo_ms = []
+for k in range(10):
+    occ_k = ponte.cursor_seguinte(SIMBOLO, raw_mesmo_ms)
+    tk_k = ponte.montar_tick_stream(SIMBOLO, raw_mesmo_ms, occ_k, 130000.0 + k * 5.0, 5, "BUY")
+    ids_mesmo_ms.append(tk_k["id"])
+checar("10 ticks no mesmo ms produzem 10 IDs únicos", len(set(ids_mesmo_ms)), 10)
+checar("ID do tick carrega o índice de ocorrência no final",
+       ids_mesmo_ms[0].endswith("-0") and ids_mesmo_ms[9].endswith("-9"), True)
+
+# 2. Detecção de salto de cursor (Anti-Lag Catch-up > 2500ms) e gravação de anomalia em CSV
+sem_gap, cur_ok, lag_ok = ponte.avaliar_salto_cursor(1000000, 1002000)
+checar("atraso <= 2500 ms não dispara salto de cursor", (sem_gap, cur_ok, lag_ok), (False, 1000000, 2000))
+com_gap, cur_novo, lag_gap = ponte.avaliar_salto_cursor(1000000, 1003500)
+checar("atraso > 2500 ms sinaliza gap explícito e recua 500 ms",
+       (com_gap, cur_novo, lag_gap), (True, 1003000, 3500))
+
+ok_anom = registrar_anomalia_fita(SIMBOLO, "STREAM_GAP_CATCHUP", 1000000, cur_novo, lag_gap, detalhe="teste", fonte=FONTE)
+checar("registrar_anomalia_fita retorna True", ok_anom, True)
+arq_anom = os.path.join(PASTA_AUDITORIA, f"fita_anomalias_{SIMBOLO}_{datetime.now().strftime('%Y%m%d')}.csv")
+checar("arquivo CSV de anomalias da fita existe", os.path.exists(arq_anom), True)
+with open(arq_anom, encoding="utf-8") as f:
+    linhas_anom = list(csv.DictReader(f))
+checar("CSV de anomalias grava tipo, lag_ms e campos completos",
+       len(linhas_anom) == 1
+       and linhas_anom[0]["tipo"] == "STREAM_GAP_CATCHUP"
+       and linhas_anom[0]["lag_ms"] == "3500"
+       and list(linhas_anom[0].keys()) == ANOMALIAS_FITA_CAMPOS,
+       True)
+
+print("\n=== H. StoplossGuard: cooldown de 20 min após 2 stops consecutivos ===")
+
+
+class _DealFake:
+    def __init__(self, ts, profit, magic=100001, symbol=SIMBOLO, entry=1):
+        self.time = ts
+        self.profit = profit
+        self.commission = 0.0
+        self.swap = 0.0
+        self.magic = magic
+        self.symbol = symbol
+        self.entry = entry
+
+
+class _Mt5ComDeals(_Mt5Vivo):
+    DEAL_ENTRY_OUT = 1
+
+    def __init__(self, deals):
+        super().__init__([])
+        self._deals = list(deals)
+
+    def history_deals_get(self, *_args, **_kwargs):
+        return self._deals
+
+
+agora_ts = int(datetime.now().timestamp())
+mgr_guard = ponte.MT5OrderManager(SIMBOLO, 1, 100001)
+
+# 1 stop apenas -> liberado
+ponte.mt5 = _Mt5ComDeals([_DealFake(agora_ts - 60, -25.0)])
+ok_g1, mot_g1 = mgr_guard.check_stoploss_guard(now_ts=agora_ts)
+checar("StoplossGuard libera com apenas 1 stop", ok_g1, True)
+
+# 2 stops seguidos há 2 minutos -> bloqueado por cooldown (faltam ~18 min)
+ponte.mt5 = _Mt5ComDeals([_DealFake(agora_ts - 300, -25.0), _DealFake(agora_ts - 120, -25.0)])
+ok_g2, mot_g2 = mgr_guard.check_stoploss_guard(now_ts=agora_ts)
+checar("StoplossGuard bloqueia após 2 stops seguidos dentro de 20 min",
+       (not ok_g2) and ("STOPLOSS_GUARD_COOLDOWN" in mot_g2), True)
+
+# Tentativa de limitada sob cooldown grava STOPLOSS_GUARD_COOLDOWN na trilha
+ok_lim_cd, _, _ = mgr_guard.place_pyramid_limit_order("BUY", {"index": 120, "open": 4950.0, "close": 5025.0}, volume=1, sl_points=115, tp_points=225)
+checar("ordem sob StoplossGuard é bloqueada", ok_lim_cd, False)
+linhas_cd = [r for r in ler_ordens() if "STOPLOSS_GUARD_COOLDOWN" in r["motivo"]]
+checar("bloqueio do StoplossGuard grava linha auditável na trilha", len(linhas_cd) >= 1, True)
+
+# Após 21 minutos do último stop -> cooldown expira e libera
+ok_g3, _ = mgr_guard.check_stoploss_guard(now_ts=agora_ts + 21 * 60)
+checar("StoplossGuard volta a liberar após 20 min do último stop", ok_g3, True)
+
+# Ganho após os 2 stops zera a sequência -> libera imediatamente
+ponte.mt5 = _Mt5ComDeals([
+    _DealFake(agora_ts - 300, -25.0),
+    _DealFake(agora_ts - 180, -25.0),
+    _DealFake(agora_ts - 60, +45.0),
+])
+ok_g4, _ = mgr_guard.check_stoploss_guard(now_ts=agora_ts)
+checar("ganho após 2 stops zera sequência e libera", ok_g4, True)
 
 print("\n=== D. Fiação: os ganchos estão nos caminhos que importam ===")
 

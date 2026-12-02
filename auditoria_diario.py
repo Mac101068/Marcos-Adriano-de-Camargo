@@ -62,6 +62,10 @@ DEALS_CAMPOS = [
 
 CONTA_CAMPOS = ["capturado_em", "login", "server", "balance", "equity", "profit_flutuante", "margem_livre"]
 
+ANOMALIAS_FITA_CAMPOS = [
+    "data", "hora", "fonte", "simbolo", "tipo", "ultimo_msc", "novo_msc", "lag_ms", "detalhe",
+]
+
 
 def caminho_arquivo(nome, dia=None, simbolo=None):
     """data/auditoria/<nome>[_<SIMBOLO>]_<AAAAMMDD>.csv — um arquivo por pregão (por ativo)."""
@@ -237,6 +241,35 @@ def salvar_snapshot_conta(conta):
     }
     try:
         gravar_linha(caminho_arquivo("conta", agora.strftime("%Y%m%d")), CONTA_CAMPOS, linha)
+    except OSError:
+        return False
+    return True
+
+
+def registrar_anomalia_fita(simbolo, tipo, ultimo_msc=0, novo_msc=0, lag_ms=0, detalhe="", fonte="VIVO"):
+    """Registra saltos de cursor, saturação de lote ou reancoragens na fita ao vivo.
+
+    Chamado somente em eventos raros de anomalia (nunca por tick normal), garantindo que
+    divergências entre VIVO e REPRO tenham causa registrada em disco.
+    """
+    agora = datetime.now()
+    linha = {
+        "data": agora.strftime("%Y-%m-%d"),
+        "hora": agora.strftime("%H:%M:%S"),
+        "fonte": fonte,
+        "simbolo": simbolo or "",
+        "tipo": tipo or "",
+        "ultimo_msc": int(ultimo_msc or 0),
+        "novo_msc": int(novo_msc or 0),
+        "lag_ms": int(lag_ms or 0),
+        "detalhe": str(detalhe or ""),
+    }
+    try:
+        gravar_linha(
+            caminho_arquivo("fita_anomalias", linha["data"].replace("-", ""), simbolo or None),
+            ANOMALIAS_FITA_CAMPOS,
+            linha,
+        )
     except OSError:
         return False
     return True
