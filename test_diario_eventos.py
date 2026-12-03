@@ -610,6 +610,88 @@ checar("Absorção VWAP BIT (#207003) usa SL 300 pts e dispara SELL em +2,0σ co
        and sig_bit["signal"] == "SELL" and sig_bit["sl_points"] == 300.0 and sig_bit["tp_points"] >= 250.0,
        True)
 
+print("\n=== J. Isolamento estrito de close_partial_position e modify_position_stops ===")
+
+
+class _PosFake:
+    def __init__(self, ticket, symbol, magic, pos_type=0, volume=1.0, price_open=5650.0, sl=5646.0, tp=5658.0):
+        self.ticket = ticket
+        self.symbol = symbol
+        self.magic = magic
+        self.type = pos_type
+        self.volume = volume
+        self.price_open = price_open
+        self.sl = sl
+        self.tp = tp
+
+
+class _Mt5Isolamento(_Mt5Vivo):
+    TRADE_ACTION_SLTP = 6
+
+    def __init__(self, posicoes):
+        super().__init__(posicoes)
+        self._posicoes = list(posicoes)
+        self.requests = []
+
+    def positions_get(self, **kwargs):
+        if "ticket" in kwargs and kwargs["ticket"] is not None:
+            tk = int(kwargs["ticket"])
+            found = [p for p in self._posicoes if p.ticket == tk]
+            return tuple(found) if found else ()
+        if "symbol" in kwargs and kwargs["symbol"]:
+            sym = kwargs["symbol"]
+            found = [p for p in self._posicoes if p.symbol == sym]
+            return tuple(found) if found else ()
+        return tuple(self._posicoes)
+
+    def order_send(self, request):
+        self.requests.append(dict(request))
+        return super().order_send(request)
+
+
+pos_principal = _PosFake(ticket=5001, symbol=SIMBOLO, magic=102030, pos_type=0, volume=1.0, price_open=5647.5)
+pos_venda = _PosFake(ticket=5002, symbol=SIMBOLO, magic=100002, pos_type=1, volume=1.0, price_open=5688.0)
+
+stub_iso = _Mt5Isolamento([pos_principal, pos_venda])
+stub_iso_tick = _Tick()
+stub_iso_tick.bid = 5642.0
+stub_iso_tick.ask = 5642.5
+stub_iso.symbol_info_tick = lambda *_a, **_kw: stub_iso_tick
+ponte.mt5 = stub_iso
+mgr_iso = ponte.MT5OrderManager(SIMBOLO, 1, 102030)
+
+# 1) Ticket já fechado do 100002 NÃO pode cair no fallback e fechar pos_principal (102030)
+ok_ghost = mgr_iso.close_partial_position(ticket=999999, partial_volume=1.0, magic=100002)
+checar("close_partial com ticket já encerrado aborta sem tocar posição de outro robô",
+       (not ok_ghost) and len(stub_iso.requests) == 0, True)
+
+# 2) Ticket existente do 102030 com solicitante magic=100002 é bloqueado
+ok_cross = mgr_iso.close_partial_position(ticket=5001, partial_volume=1.0, magic=100002)
+checar("close_partial bloqueia divergência entre ticket.magic (102030) e solicitante (100002)",
+       (not ok_cross) and len(stub_iso.requests) == 0, True)
+
+# 3) Sem ticket, magic sem posição aberta (100001) NÃO cai em positions[0] (102030)
+ok_empty_magic = mgr_iso.close_partial_position(ticket=None, partial_volume=1.0, magic=100001)
+checar("close_partial sem ticket e sem posição do magic 100001 aborta sem fallback",
+       (not ok_empty_magic) and len(stub_iso.requests) == 0, True)
+
+# 4) Ticket válido do 100002 fecha normalmente preservando pos.magic == 100002 no request
+ok_own = mgr_iso.close_partial_position(ticket=5002, partial_volume=1.0, magic=None)
+checar("close_partial em ticket próprio envia ordem preservando pos.magic (100002)",
+       ok_own and len(stub_iso.requests) == 1
+       and stub_iso.requests[0]["position"] == 5002
+       and stub_iso.requests[0]["magic"] == 100002, True)
+
+# 5) modify_position_stops com ticket já fechado NÃO altera stops de posição do 102030
+ok_mod_ghost = mgr_iso.modify_position_stops(ticket=999999, new_sl=5645.0, magic=100002)
+checar("modify_position_stops com ticket inexistente aborta sem tocar posição do 102030",
+       (not ok_mod_ghost) and len(stub_iso.requests) == 1, True)
+
+# 6) modify_position_stops com ticket do 102030 mas magic=100002 é bloqueado
+ok_mod_cross = mgr_iso.modify_position_stops(ticket=5001, new_sl=5645.0, magic=100002)
+checar("modify_position_stops bloqueia divergência de magic entre ticket e solicitante",
+       (not ok_mod_cross) and len(stub_iso.requests) == 1, True)
+
 print("\n=== D. Fiação: os ganchos estão nos caminhos que importam ===")
 
 fonte_bot = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_mt5_ciclo15.py"),

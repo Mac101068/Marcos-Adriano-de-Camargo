@@ -3455,23 +3455,30 @@ class MT5OrderManager:
     def close_partial_position(self, ticket, partial_volume, new_sl=None, magic=None):
         with MT5_LOCK:
             positions = None
-            if ticket:
+            has_ticket = ticket is not None and str(ticket).strip() != ""
+            if has_ticket:
                 try:
                     positions = mt5.positions_get(ticket=int(ticket))
                 except Exception:
                     positions = None
-            if not positions:
+                if not positions:
+                    print(f"⚠️ [CLOSE_PARCIAL AVISO] Ticket={ticket} não encontrado (já encerrado ou inexistente); abortado sem fallback.", flush=True)
+                    return False
+                if magic is not None:
+                    pos_magic_chk = getattr(positions[0], "magic", None)
+                    if pos_magic_chk is not None and int(pos_magic_chk) != int(magic):
+                        print(f"🛑 [CLOSE_PARCIAL BLOQUEADO] Ticket={ticket} pertence ao magic={pos_magic_chk}, mas solicitante informou magic={magic}.", flush=True)
+                        return False
+            else:
                 try:
                     positions = mt5.positions_get(symbol=self.symbol)
                     if positions and magic is not None:
-                        filtered = [p for p in positions if p.magic == int(magic)]
-                        if filtered:
-                            positions = filtered
+                        positions = [p for p in positions if getattr(p, "magic", None) == int(magic)]
                 except Exception:
                     positions = None
 
             if not positions:
-                print(f"⚠️ [CLOSE_PARCIAL AVISO] Nenhuma posição encontrada para encerrar ticket={ticket}", flush=True)
+                print(f"⚠️ [CLOSE_PARCIAL AVISO] Nenhuma posição encontrada para encerrar ticket={ticket} magic={magic} symbol={self.symbol}", flush=True)
                 return False
 
             pos = positions[0]
@@ -3485,6 +3492,8 @@ class MT5OrderManager:
 
             price = tick.bid if pos.type == mt5.ORDER_TYPE_BUY else tick.ask
             vol_to_close = min(float(partial_volume), float(pos.volume)) if partial_volume else float(pos.volume)
+            pos_magic = getattr(pos, "magic", None)
+            order_magic = int(pos_magic) if pos_magic is not None else (int(magic) if magic is not None else self.magic_number)
 
             request = {
                 "action": mt5.TRADE_ACTION_DEAL,
@@ -3494,7 +3503,7 @@ class MT5OrderManager:
                 "type": close_type,
                 "price": price,
                 "deviation": 25,
-                "magic": int(magic) if magic else int(getattr(pos, "magic", self.magic_number)),
+                "magic": order_magic,
                 "comment": sanitize_mt5_comment(f"Parcial #{pos.ticket}"),
                 "type_time": mt5.ORDER_TIME_GTC,
                 "type_filling": self.get_filling_mode(),
@@ -3549,23 +3558,30 @@ class MT5OrderManager:
 
         with MT5_LOCK:
             positions = None
-            if ticket:
+            has_ticket = ticket is not None and str(ticket).strip() != ""
+            if has_ticket:
                 try:
                     positions = mt5.positions_get(ticket=int(ticket))
                 except Exception:
                     positions = None
-            if not positions:
+                if not positions:
+                    print(f"⚠️ [MODIFY_STOPS AVISO] Ticket={ticket} não encontrado (já encerrado ou inexistente); abortado sem fallback.", flush=True)
+                    return False
+                if magic is not None:
+                    pos_magic_chk = getattr(positions[0], "magic", None)
+                    if pos_magic_chk is not None and int(pos_magic_chk) != int(magic):
+                        print(f"🛑 [MODIFY_STOPS BLOQUEADO] Ticket={ticket} pertence ao magic={pos_magic_chk}, mas solicitante informou magic={magic}.", flush=True)
+                        return False
+            else:
                 try:
                     positions = mt5.positions_get(symbol=self.symbol)
                     if positions and magic is not None:
-                        filtered = [p for p in positions if getattr(p, "magic", None) == int(magic)]
-                        if filtered:
-                            positions = filtered
+                        positions = [p for p in positions if getattr(p, "magic", None) == int(magic)]
                 except Exception:
                     positions = None
 
             if not positions:
-                print(f"⚠️ [MODIFY_STOPS AVISO] Nenhuma posição encontrada para ticket={ticket} / symbol={self.symbol}", flush=True)
+                print(f"⚠️ [MODIFY_STOPS AVISO] Nenhuma posição encontrada para ticket={ticket} magic={magic} symbol={self.symbol}", flush=True)
                 return False
 
             pos = positions[0]
@@ -3599,7 +3615,7 @@ class MT5OrderManager:
                 tp_rounded = float(getattr(pos, "tp", 0.0) or 0.0)
 
             pos_magic = getattr(pos, "magic", None)
-            final_magic = int(magic) if magic else (int(pos_magic) if pos_magic else self.magic_number)
+            final_magic = int(pos_magic) if pos_magic is not None else (int(magic) if magic is not None else self.magic_number)
 
             request = {
                 "action": mt5.TRADE_ACTION_SLTP,
