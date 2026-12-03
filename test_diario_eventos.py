@@ -576,6 +576,40 @@ checar("com can_execute=True, envia SELL_LIMIT em 50% do box com magic=207001",
 linhas_abs = [r for r in ler_ordens() if r["magic"] == "207001" and r["executada"] == "1"]
 checar("execução da Absorção VWAP grava linha auditável com magic=207001", len(linhas_abs), 1)
 
+# Multi-ativo: WDO (#207002) e BIT (#207003, incluindo BITX26/BITZ26)
+checar("get_asset_spec('BITX26') resolve Bitcoin B3 (tick=20, box=100) sem cair em WIN",
+       ponte.get_asset_spec("BITX26")["tick_size"] == 20.0 and ponte.get_asset_spec("BITX26")["box_points"] == 100.0,
+       True)
+checar("STRATEGY_ENABLED ativa os 3 magics da Absorção VWAP (207001/207002/207003)",
+       all(ponte.STRATEGY_ENABLED.get(m, False) for m in (207001, 207002, 207003)),
+       True)
+
+abs_wdo = ponte.MT5VwapAbsorptionManager("WDOF27", contracts=1.0)
+boxes_wdo = [
+    {"index": idx, "direction": "DOWN", "open": 5535.0, "close": 5532.5, "delta": -150.0}
+    for idx in range(10)
+]
+boxes_wdo.append({"index": 10, "direction": "DOWN", "open": 5505.0, "close": 5502.5, "delta": -450.0})  # z=-1.81σ
+boxes_wdo.append({"index": 11, "direction": "UP", "open": 5505.0, "close": 5507.5, "delta": 220.0})
+sig_wdo = abs_wdo.evaluate_box(boxes_wdo, boxes_wdo[-1], vwap=5535.0, vwap_std=18.0, tick_time_msc=ts_1030)
+checar("Absorção VWAP WDO (#207002) usa SL 12 pts e dispara BUY em -1,8σ com alvo na VWAP",
+       abs_wdo.magic_number == 207002 and sig_wdo is not None
+       and sig_wdo["signal"] == "BUY" and sig_wdo["sl_points"] == 12.0 and sig_wdo["tp_points"] >= 5.0,
+       True)
+
+abs_bit = ponte.MT5VwapAbsorptionManager("BITX26", contracts=1.0)
+boxes_bit = [
+    {"index": idx, "direction": "UP", "open": 331000.0, "close": 331100.0, "delta": 20.0}
+    for idx in range(10)
+]
+boxes_bit.append({"index": 10, "direction": "UP", "open": 334000.0, "close": 334100.0, "delta": 60.0})  # z=+2.07σ
+boxes_bit.append({"index": 11, "direction": "DOWN", "open": 334000.0, "close": 333900.0, "delta": -30.0})
+sig_bit = abs_bit.evaluate_box(boxes_bit, boxes_bit[-1], vwap=331000.0, vwap_std=1500.0, tick_time_msc=ts_1030)
+checar("Absorção VWAP BIT (#207003) usa SL 300 pts e dispara SELL em +2,0σ com alvo na VWAP",
+       abs_bit.magic_number == 207003 and sig_bit is not None
+       and sig_bit["signal"] == "SELL" and sig_bit["sl_points"] == 300.0 and sig_bit["tp_points"] >= 250.0,
+       True)
+
 print("\n=== D. Fiação: os ganchos estão nos caminhos que importam ===")
 
 fonte_bot = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_mt5_ciclo15.py"),

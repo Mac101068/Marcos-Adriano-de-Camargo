@@ -131,7 +131,7 @@ STRATEGY_ENABLED = {
     204001: True, 204002: True, 204003: True,  # Reteste
     205001: True, 205002: True, 205003: True,  # Scalper 10R
     206001: True, 206002: True, 206003: True,  # Trend 10R
-    207001: True, 207002: False, 207003: False, # Absorção VWAP 15R (WIN ativo para validação DEMO)
+    207001: True, 207002: True, 207003: True,  # Absorção VWAP (WIN 15R, WDO 2.5R, BIT 100R ativos para DEMO)
     # Default é False se não listado
 }
 
@@ -4046,10 +4046,45 @@ def get_or_create_varal_manager(sym):
 
 
 # ==============================================================================
-# ESTRATÉGIA COMPLEMENTAR E6: ABSORÇÃO NAS BANDAS ±1,5σ DA VWAP -> RETORNO VWAP
-# Validada em IS+OOS nos 10 pregões reais WINZ26 15R (Magic 207001 isolado).
+# ESTRATÉGIA COMPLEMENTAR E6: ABSORÇÃO NAS BANDAS ±σ DA VWAP -> RETORNO VWAP
+# Calibrada na fita real com custos B3 e strict_fill (WIN #207001, WDO #207002, BIT #207003).
 # ==============================================================================
 VWAP_ABS_MAGIC_BY_ASSET = {"WIN": 207001, "WDO": 207002, "BIT": 207003}
+VWAP_ABS_CONFIG_BY_ASSET = {
+    "WIN": {
+        "magic": 207001,
+        "sigma_min": 1.5,
+        "sl_points": 100.0,
+        "min_tp_points": 100.0,
+        "min_delta_abs": 300.0,
+        "delta_mult": 1.3,
+        "min_vwap_std": 30.0,
+        "start_hm": "09:30",
+        "end_hm": "17:00",
+    },
+    "WDO": {
+        "magic": 207002,
+        "sigma_min": 1.5,
+        "sl_points": 12.0,
+        "min_tp_points": 5.0,
+        "min_delta_abs": 300.0,
+        "delta_mult": 1.3,
+        "min_vwap_std": 2.0,
+        "start_hm": "09:30",
+        "end_hm": "17:00",
+    },
+    "BIT": {
+        "magic": 207003,
+        "sigma_min": 1.8,
+        "sl_points": 300.0,
+        "min_tp_points": 250.0,
+        "min_delta_abs": 35.0,
+        "delta_mult": 1.3,
+        "min_vwap_std": 100.0,
+        "start_hm": "09:30",
+        "end_hm": "17:00",
+    },
+}
 VWAP_ABS_MANAGERS = {}
 
 
@@ -4125,21 +4160,24 @@ def avaliar_absorcao_vwap(
 
 
 class MT5VwapAbsorptionManager:
-    """Executor isolado da estratégia E6 (Absorção VWAP 15R), com magic próprio e StoplossGuard."""
+    """Executor isolado da estratégia E6 (Absorção VWAP) por ativo (WIN/WDO/BIT), com magic próprio e StoplossGuard."""
 
     def __init__(self, symbol, contracts=1.0, magic_number=None):
         ak = resolve_asset_key(symbol)
+        cfg = VWAP_ABS_CONFIG_BY_ASSET.get(ak, VWAP_ABS_CONFIG_BY_ASSET["WIN"])
         self.symbol = symbol
         self.asset_key = ak
+        self.cfg = dict(cfg)
         self.contracts = float(contracts)
-        self.magic_number = int(magic_number or VWAP_ABS_MAGIC_BY_ASSET.get(ak, 207001))
+        self.magic_number = int(magic_number or cfg.get("magic") or VWAP_ABS_MAGIC_BY_ASSET.get(ak, 207001))
         self.order_mgr = MT5OrderManager(symbol=symbol, contracts=self.contracts, magic_number=self.magic_number)
-        self.order_mgr.sl_points = 100.0
-        self.order_mgr.tp_points = 150.0
+        self.order_mgr.sl_points = float(cfg["sl_points"])
+        self.order_mgr.tp_points = float(cfg["min_tp_points"])
         self.order_mgr.pyramid_entry_market_on_close = False
 
     def evaluate_box(self, boxes, new_box, vwap, vwap_std, tick_time_msc=None):
         spec = get_asset_spec(self.symbol)
+        cfg = self.cfg
         return avaliar_absorcao_vwap(
             boxes=boxes,
             box=new_box,
@@ -4147,9 +4185,14 @@ class MT5VwapAbsorptionManager:
             vwap_std=vwap_std,
             tick_time_msc=tick_time_msc,
             tick_size=float(spec.get("tick_size", 5.0)),
-            sigma_min=1.5,
-            sl_points=100.0,
-            min_tp_points=100.0,
+            sigma_min=float(cfg["sigma_min"]),
+            sl_points=float(cfg["sl_points"]),
+            min_tp_points=float(cfg["min_tp_points"]),
+            min_delta_abs=float(cfg["min_delta_abs"]),
+            delta_mult=float(cfg["delta_mult"]),
+            min_vwap_std=float(cfg["min_vwap_std"]),
+            start_hm=str(cfg.get("start_hm", "09:30")),
+            end_hm=str(cfg.get("end_hm", "17:00")),
         )
 
     def on_box_closed(self, boxes, new_box, vwap, vwap_std, tick_time_msc=None, can_execute=False):
@@ -4199,6 +4242,8 @@ def get_or_create_vwap_abs_manager(sym):
 
 def get_asset_spec(sym):
     sym_u = str(sym).upper()
+    if sym_u.startswith("BIT") or sym_u.startswith("BTC"):
+        return SUPPORTED_ASSETS["BTCBR"]
     for k, v in SUPPORTED_ASSETS.items():
         if v["symbol"] == sym_u or sym_u.startswith(k) or k in sym_u:
             return v
@@ -6533,9 +6578,9 @@ async def mt5_stream_loop():
                             except Exception as _varal_exc:
                                 print(f"[AVISO] Falha ao acionar varal para {s}: {_varal_exc}", flush=True)
 
-                            # ESTRATÉGIA COMPLEMENTAR E6: ABSORÇÃO NAS BANDAS ±1,5σ DA VWAP (Magic 207001 - WIN)
+                            # ESTRATÉGIA COMPLEMENTAR E6: ABSORÇÃO NAS BANDAS ±σ DA VWAP (WIN #207001, WDO #207002, BIT #207003)
                             try:
-                                if resolve_asset_key(s) == "WIN":
+                                if resolve_asset_key(s) in VWAP_ABS_CONFIG_BY_ASSET:
                                     abs_mgr = get_or_create_vwap_abs_manager(s)
                                     can_exec_abs = (
                                         (not ordens_bloqueadas())
