@@ -518,15 +518,37 @@ export class DirectionalRobot {
         this._executionMode = parsed.executionMode;
       }
       if (parsed.customConfig) {
+        let slLoaded = parsed.customConfig.stopLossPoints || 100;
+        const tpLoaded = parsed.customConfig.takeProfitPoints || 50;
+        let trailActLoaded = parsed.customConfig.trailingActivationPoints || 20;
+        let trailDistLoaded = parsed.customConfig.trailingDistancePoints || 15;
+
+        // Migração única do estado salvo de 100001/100002: alinha SL curto legado (80→200 no WIN)
+        // e trailing apertado legado (4/2→6/3 no WDO) sem sobrescrever ajustes manuais diferentes.
+        const migKey = `${DIRECTIONAL_STORAGE_KEY_PREFIX}mig_sym_v1_${this.magic}`;
+        if ((this.magic === 100001 || this.magic === 100002) && !window.localStorage.getItem(migKey)) {
+          if (slLoaded === 80 && tpLoaded === 150) {
+            slLoaded = 200;
+            if (trailActLoaded === 70) trailActLoaded = 100;
+            if (trailDistLoaded === 40) trailDistLoaded = 60;
+          } else if (slLoaded === 4 && tpLoaded === 8 && trailActLoaded === 4 && trailDistLoaded === 2) {
+            trailActLoaded = 6;
+            trailDistLoaded = 3;
+          }
+          try {
+            window.localStorage.setItem(migKey, '1');
+          } catch { }
+        }
+
         this._config = {
           ...this._config,
           contracts: parsed.customConfig.contracts || this._config.contracts || 1,
-          stopLossPoints: parsed.customConfig.stopLossPoints || 100,
-          takeProfitPoints: parsed.customConfig.takeProfitPoints || 50,
+          stopLossPoints: slLoaded,
+          takeProfitPoints: tpLoaded,
           onCloseOpposite: Boolean(parsed.customConfig.onCloseOpposite),
           trailingStop: parsed.customConfig.trailingStop !== undefined ? Boolean(parsed.customConfig.trailingStop) : true,
-          trailingActivationPoints: parsed.customConfig.trailingActivationPoints || 20,
-          trailingDistancePoints: parsed.customConfig.trailingDistancePoints || 15,
+          trailingActivationPoints: trailActLoaded,
+          trailingDistancePoints: trailDistLoaded,
           breakevenOffsetPoints: parsed.customConfig.breakevenOffsetPoints ?? 5,
         };
         if (parsed.customConfig.maxOpenPositions && parsed.customConfig.maxOpenPositions > 0) {

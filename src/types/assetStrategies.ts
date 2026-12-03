@@ -81,7 +81,7 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
     {
       id: 'strat-win-directional-buy',
       name: 'RoboCompra Direcional',
-      scaleLabel: '10R',
+      scaleLabel: '15R',
       isActive: false,
       isHedged: true,
       pnl: 0,
@@ -90,19 +90,19 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Especialista direcional em compras sustentadas por delta positivo e absorção.',
       customParams: {
         contracts: 1,
-        boxSizeR: 10,
-        stopLossPoints: 80,
+        boxSizeR: 15,
+        stopLossPoints: 200,
         takeProfitPoints: 150,
-        breakevenTriggerPoints: 50,
+        breakevenTriggerPoints: 80,
         breakevenOffsetPoints: 10,
-        trailingActivationPoints: 70,
-        trailingDistancePoints: 40,
+        trailingActivationPoints: 100,
+        trailingDistancePoints: 60,
       },
     },
     {
       id: 'strat-win-directional-sell',
       name: 'RoboVenda Direcional',
-      scaleLabel: '10R',
+      scaleLabel: '15R',
       isActive: false,
       isHedged: true,
       pnl: 0,
@@ -111,13 +111,13 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
       description: 'Especialista direcional em vendas com agressão e pressão vendedora.',
       customParams: {
         contracts: 1,
-        boxSizeR: 10,
-        stopLossPoints: 80,
+        boxSizeR: 15,
+        stopLossPoints: 200,
         takeProfitPoints: 150,
-        breakevenTriggerPoints: 50,
+        breakevenTriggerPoints: 80,
         breakevenOffsetPoints: 10,
-        trailingActivationPoints: 70,
-        trailingDistancePoints: 40,
+        trailingActivationPoints: 100,
+        trailingDistancePoints: 60,
       },
     },
     {
@@ -269,10 +269,10 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
         boxSizeR: 5,
         stopLossPoints: 4.0,
         takeProfitPoints: 8.0,
-        breakevenTriggerPoints: 3.0,
+        breakevenTriggerPoints: 5.0,
         breakevenOffsetPoints: 1.0,
-        trailingActivationPoints: 4.0,
-        trailingDistancePoints: 2.0,
+        trailingActivationPoints: 6.0,
+        trailingDistancePoints: 3.0,
       },
     },
     {
@@ -290,10 +290,10 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
         boxSizeR: 5,
         stopLossPoints: 4.0,
         takeProfitPoints: 8.0,
-        breakevenTriggerPoints: 3.0,
+        breakevenTriggerPoints: 5.0,
         breakevenOffsetPoints: 1.0,
-        trailingActivationPoints: 4.0,
-        trailingDistancePoints: 2.0,
+        trailingActivationPoints: 6.0,
+        trailingDistancePoints: 3.0,
       },
     },
     {
@@ -564,12 +564,14 @@ export const DEFAULT_STRATEGIES_BY_ASSET: Record<AssetKey, AssetStrategyState[]>
 
 const STORAGE_KEY_V2 = 'fluxo_asset_strategies_state_v2';
 const STORAGE_KEY_V1 = 'fluxo_asset_strategies_state_v1';
+const DIRECTIONAL_MIGRATION_KEY = 'fluxo_directional_symmetry_v1';
 
 export function loadStoredAssetStrategies(): Record<AssetKey, AssetStrategyState[]> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_V2) || localStorage.getItem(STORAGE_KEY_V1);
     if (!raw) return DEFAULT_STRATEGIES_BY_ASSET;
     const parsed = JSON.parse(raw);
+    const needsDirectionalMigration = !localStorage.getItem(DIRECTIONAL_MIGRATION_KEY);
     const result: Record<AssetKey, AssetStrategyState[]> = {
       WIN: [...DEFAULT_STRATEGIES_BY_ASSET.WIN],
       WDO: [...DEFAULT_STRATEGIES_BY_ASSET.WDO],
@@ -582,6 +584,33 @@ export function loadStoredAssetStrategies(): Record<AssetKey, AssetStrategyState
         result[assetId] = DEFAULT_STRATEGIES_BY_ASSET[assetId].map((defStrat) => {
           const stored = parsed[assetId].find((s: any) => s.id === defStrat.id);
           if (!stored) return defStrat;
+          const mergedParams: StrategyCustomParams = {
+            ...defStrat.customParams,
+            ...(stored.customParams || {}),
+          };
+          // Migração única dos defaults antigos: alinha SL=80→200 no WIN direcional e trailing 4/2→6/3 no WDO direcional
+          if (needsDirectionalMigration) {
+            if (
+              assetId === 'WIN' &&
+              (defStrat.id === 'strat-win-directional-buy' || defStrat.id === 'strat-win-directional-sell') &&
+              mergedParams.stopLossPoints === 80
+            ) {
+              mergedParams.stopLossPoints = 200;
+              if (mergedParams.trailingActivationPoints === 70) mergedParams.trailingActivationPoints = 100;
+              if (mergedParams.trailingDistancePoints === 40) mergedParams.trailingDistancePoints = 60;
+              if (mergedParams.breakevenTriggerPoints === 50) mergedParams.breakevenTriggerPoints = 80;
+            }
+            if (
+              assetId === 'WDO' &&
+              (defStrat.id === 'strat-wdo-directional-buy' || defStrat.id === 'strat-wdo-directional-sell') &&
+              mergedParams.trailingActivationPoints === 4.0 &&
+              mergedParams.trailingDistancePoints === 2.0
+            ) {
+              mergedParams.trailingActivationPoints = 6.0;
+              mergedParams.trailingDistancePoints = 3.0;
+              if (mergedParams.breakevenTriggerPoints === 3.0) mergedParams.breakevenTriggerPoints = 5.0;
+            }
+          }
           return {
             ...defStrat,
             isActive: stored.isActive === true,
@@ -589,14 +618,17 @@ export function loadStoredAssetStrategies(): Record<AssetKey, AssetStrategyState
             pnl: typeof stored.pnl === 'number' ? stored.pnl : 0,
             trades: typeof stored.trades === 'number' ? stored.trades : 0,
             magic: defStrat.magic, // Garante os novos magics 201xxx..206xxx
-            customParams: {
-              ...defStrat.customParams,
-              ...(stored.customParams || {}),
-            },
+            customParams: mergedParams,
           };
         });
       }
     });
+    if (needsDirectionalMigration) {
+      try {
+        localStorage.setItem(DIRECTIONAL_MIGRATION_KEY, '1');
+        localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(result));
+      } catch { }
+    }
     return result;
   } catch {
     return DEFAULT_STRATEGIES_BY_ASSET;

@@ -2968,6 +2968,16 @@ export default function App() {
               continue;
             }
 
+            // Ao vivo conectado à ponte MT5, o par Hedge 100001/100002 é disparado exclusivamente
+            // por SIGNAL_GENERATED da ponte (evita duplo disparo local, bloqueio por _BOX e posições fantasmas).
+            if (
+              !isReplayingRef.current &&
+              mt5State.status === 'CONNECTED' &&
+              (robot.magic === 100001 || robot.magic === 100002)
+            ) {
+              continue;
+            }
+
             const sigRes = robot.onSignal(signalType, result.closedBox.index, tick.price);
             if (sigRes.closed.length > 0) {
               allClosed.push(...sigRes.closed);
@@ -2998,6 +3008,8 @@ export default function App() {
 
               if (!isReplaying && !isReplayingRef.current && isLiveExec && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                 const sym = config.symbol || (asset.activeContract || asset.primarySymbol);
+                // Ordens AO VIVO nunca carregam _BOX no comentário (reservado pela ponte para barrar simulação/replay)
+                const liveComment = `${robot.commentPrefix}${sym}`.substring(0, 24);
                 wsRef.current.send(JSON.stringify({
                   action: 'ORDER_SEND',
                   symbol: sym,
@@ -3006,7 +3018,7 @@ export default function App() {
                   sl: robot.config.stopLossPoints || 100,
                   tp: robot.config.takeProfitPoints || 50,
                   magic: robot.magic,
-                  comment: int.comment || `${robot.commentPrefix}${sym}`.substring(0, 31),
+                  comment: liveComment,
                 }));
               }
             }
@@ -6643,6 +6655,8 @@ export default function App() {
                   wsRef.current.send(JSON.stringify({
                     action: 'CLOSE_POSITIONS',
                     symbol: sym || config.symbol || (asset.activeContract || asset.primarySymbol),
+                    type: 'BUY',
+                    robotMagic: 100001,
                     magic: 100001,
                   }));
                 }
@@ -6650,6 +6664,8 @@ export default function App() {
                   wsRef.current.send(JSON.stringify({
                     action: 'CLOSE_POSITIONS',
                     symbol: sym || config.symbol || (asset.activeContract || asset.primarySymbol),
+                    type: 'SELL',
+                    robotMagic: 100002,
                     magic: 100002,
                   }));
                 }
