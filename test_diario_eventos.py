@@ -692,6 +692,86 @@ ok_mod_cross = mgr_iso.modify_position_stops(ticket=5001, new_sl=5645.0, magic=1
 checar("modify_position_stops bloqueia divergência de magic entre ticket e solicitante",
        (not ok_mod_cross) and len(stub_iso.requests) == 1, True)
 
+print("\n=== K. Estratégia E7 Abertura -> Busca ao Ajuste (±0,5%, magics 208001/208002/208003) ===")
+
+ts_0900 = int(datetime.now().replace(hour=9, minute=0, second=30, microsecond=0).timestamp() * 1000)
+ts_0905 = int(datetime.now().replace(hour=9, minute=5, second=0, microsecond=0).timestamp() * 1000)
+ts_0912 = int(datetime.now().replace(hour=9, minute=12, second=0, microsecond=0).timestamp() * 1000)
+ts_0920 = int(datetime.now().replace(hour=9, minute=20, second=0, microsecond=0).timestamp() * 1000)
+ts_0925 = int(datetime.now().replace(hour=9, minute=25, second=0, microsecond=0).timestamp() * 1000)
+
+# Ajuste = 170.000 -> banda ±0,5% = [169.150 .. 170.850]
+# Abertura em 169.500 (-0,29%, dentro de ±0,5%), OR=[169.450..169.600], rompe máxima em 169.610 -> BUY até 170.000 (TP=390p)
+sig_e7_buy = ponte.avaliar_busca_ajuste(
+    price=169610.0, or_high=169600.0, or_low=169450.0, ajuste_ref=170000.0,
+    open_price=169500.0, tick_time_msc=ts_0920, tick_size=5.0,
+)
+checar("E7 rompimento de máxima dentro de ±0,5% rumo ao ajuste dispara BUY com TP no ajuste",
+       sig_e7_buy is not None and sig_e7_buy["signal"] == "BUY"
+       and sig_e7_buy["tp_points"] == 390.0 and sig_e7_buy["sl_points"] == 155.0, True)
+
+# Rompimento de mínima acima do ajuste (abertura +0,30% = 170.510, OR=[170.400..170.550], rompe mínima 170.390 -> SELL até 170.000)
+sig_e7_sell = ponte.avaliar_busca_ajuste(
+    price=170390.0, or_high=170550.0, or_low=170400.0, ajuste_ref=170000.0,
+    open_price=170510.0, tick_time_msc=ts_0920, tick_size=5.0,
+)
+checar("E7 rompimento de mínima dentro de ±0,5% rumo ao ajuste dispara SELL com TP no ajuste",
+       sig_e7_sell is not None and sig_e7_sell["signal"] == "SELL" and sig_e7_sell["tp_points"] == 390.0, True)
+
+# Filtro ±0,5%: abertura com gap de -0,80% (168.640) é bloqueada quando require_open_within_band=True
+sig_e7_gap = ponte.avaliar_busca_ajuste(
+    price=168800.0, or_high=168750.0, or_low=168600.0, ajuste_ref=170000.0,
+    open_price=168640.0, tick_time_msc=ts_0920, tick_size=5.0, require_open_within_band=True,
+)
+checar("E7 respeita variação ±0,5% e bloqueia abertura fora da banda no WIN", sig_e7_gap is None, True)
+
+# Rompimento afastando-se do ajuste (preço 170.600 rompendo máxima acima do ajuste 170.000) é barrado
+sig_e7_away = ponte.avaliar_busca_ajuste(
+    price=170600.0, or_high=170550.0, or_low=170400.0, ajuste_ref=170000.0,
+    open_price=170510.0, tick_time_msc=ts_0920, tick_size=5.0,
+)
+checar("E7 não compra se o ajuste está abaixo (afastando-se do ajuste)", sig_e7_away is None, True)
+
+# Fluxo completo do MT5AdjustmentBreakoutManager: ignora leilão 09:00, marca OR 09:01-09:15, executa 1x e move Breakeven em 50%
+stub_e7 = _Mt5Isolamento([])
+stub_e7_tick = _Tick()
+stub_e7_tick.bid = 169610.0
+stub_e7_tick.ask = 169615.0
+stub_e7.symbol_info_tick = lambda *_a, **_kw: stub_e7_tick
+ponte.mt5 = stub_e7
+e7_mgr = ponte.MT5AdjustmentBreakoutManager(SIMBOLO, contracts=1.0, magic_number=208001, ajuste_override=170000.0)
+
+e7_mgr.on_tick(187000.0, tick_time_msc=ts_0900, can_execute=True)  # leilão 09:00 -> deve ser ignorado!
+checar("E7 ignora ticks de leilão às 09:00 na marcação de OR", e7_mgr.or_high is None and e7_mgr.or_low is None, True)
+
+e7_mgr.on_tick(169500.0, tick_time_msc=ts_0905, can_execute=True)
+e7_mgr.on_tick(169600.0, tick_time_msc=ts_0912, can_execute=True)
+e7_mgr.on_tick(169450.0, tick_time_msc=ts_0912, can_execute=True)
+checar("E7 marca máxima/mínima reais entre 09:01 e 09:15", (e7_mgr.or_low, e7_mgr.or_high), (169450.0, 169600.0))
+
+# Com can_execute=False (trava ligada): detecta sinal mas NÃO envia ordem
+s_blk, ok_e7_blk, _ = e7_mgr.on_tick(169610.0, tick_time_msc=ts_0920, can_execute=False)
+checar("E7 com can_execute=False detecta sinal mas não envia ordem",
+       s_blk is not None and not ok_e7_blk and len(stub_e7.requests) == 0, True)
+
+# Com can_execute=True: envia ordem a mercado com magic 208001 e trava em 1 trade/dia
+s_ok, ok_e7, tk_e7 = e7_mgr.on_tick(169610.0, tick_time_msc=ts_0920, can_execute=True)
+checar("E7 com can_execute=True dispara ordem a mercado com magic 208001",
+       ok_e7 and tk_e7 == 777 and len(stub_e7.requests) == 1
+       and stub_e7.requests[0]["magic"] == 208001, True)
+
+# Simula posição aberta #777 e preço atingindo 50% do caminho até o ajuste (+195 pts -> 169.805) -> move Breakeven!
+stub_e7._posicoes = [_PosFake(ticket=777, symbol=SIMBOLO, magic=208001, pos_type=0, volume=1.0, price_open=169610.0)]
+stub_e7_tick.bid = 169820.0
+stub_e7_tick.ask = 169825.0
+e7_mgr.on_tick(169820.0, tick_time_msc=ts_0925, can_execute=True)
+checar("E7 move Breakeven ao atingir 50% do caminho até o ajuste e respeita máx. 1 trade/dia",
+       e7_mgr.active_trade["be_moved"] is True and e7_mgr.trades_today == 1
+       and len(stub_e7.requests) == 2 and stub_e7.requests[1]["action"] == stub_e7.TRADE_ACTION_SLTP, True)
+
+checar("STRATEGY_ENABLED ativa os 3 magics da Busca ao Ajuste (208001/208002/208003)",
+       all(ponte.STRATEGY_ENABLED.get(m, False) for m in (208001, 208002, 208003)), True)
+
 print("\n=== D. Fiação: os ganchos estão nos caminhos que importam ===")
 
 fonte_bot = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_mt5_ciclo15.py"),

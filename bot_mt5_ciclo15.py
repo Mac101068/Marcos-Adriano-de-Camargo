@@ -132,6 +132,7 @@ STRATEGY_ENABLED = {
     205001: True, 205002: True, 205003: True,  # Scalper 10R
     206001: True, 206002: True, 206003: True,  # Trend 10R
     207001: True, 207002: True, 207003: True,  # Absorção VWAP (WIN 15R, WDO 2.5R, BIT 100R ativos para DEMO)
+    208001: True, 208002: True, 208003: True,  # E7 Busca ao Ajuste ORB ±0,5% (WIN, WDO, BIT)
     # Default é False se não listado
 }
 
@@ -950,6 +951,7 @@ ASSET_STRATEGY_MAGICS = (
     205001, 205002, 205003,  # Scalper 10R (WIN, WDO, BIT)
     206001, 206002, 206003,  # Trend 10R (WIN, WDO, BIT)
     207001, 207002, 207003,  # Absorção VWAP 15R (WIN, WDO, BIT)
+    208001, 208002, 208003,  # E7 Busca ao Ajuste ORB ±0,5% (WIN, WDO, BIT)
 )
 
 OPERATOR_MAGICS = (MANUAL_ORDER_MAGIC, 100001, 100002,
@@ -4256,6 +4258,339 @@ def get_or_create_vwap_abs_manager(sym):
     VWAP_ABS_MANAGERS[sym] = vmgr
     return vmgr
 
+
+# ==============================================================================
+# ESTRATÉGIA COMPLEMENTAR E7: ABERTURA (ORB) -> BUSCA AO AJUSTE (VARIAÇÃO ±0,5%)
+# Marca máxima/mínima dos primeiros movimentos reais pós-leilão (09:01-09:15 BRT).
+# Compra no rompimento da máxima em direção ao ajuste; vende no rompimento da
+# mínima em direção ao ajuste; respeita a banda de variação ±0,5% do ajuste e
+# protege no breakeven ao atingir 50% do caminho até o ajuste.
+# Magics isolados: WIN #208001, WDO #208002, BIT #208003.
+# ==============================================================================
+AJUSTE_ORB_MAGIC_BY_ASSET = {"WIN": 208001, "WDO": 208002, "BIT": 208003}
+AJUSTE_ORB_CONFIG_BY_ASSET = {
+    "WIN": {
+        "magic": 208001,
+        "or_start_hm": "09:01",
+        "or_end_hm": "09:15",
+        "entry_end_hm": "12:00",
+        "max_var_pct": 0.50,
+        "require_open_within_band": True,
+        "sl_min_points": 150.0,
+        "sl_max_points": 200.0,
+        "min_tp_points": 100.0,
+        "be_trigger_ratio": 0.50,
+        "max_trades_day": 1,
+    },
+    "WDO": {
+        "magic": 208002,
+        "or_start_hm": "09:01",
+        "or_end_hm": "09:15",
+        "entry_end_hm": "12:00",
+        "max_var_pct": 0.50,
+        "require_open_within_band": False,
+        "sl_min_points": 8.0,
+        "sl_max_points": 14.0,
+        "min_tp_points": 4.0,
+        "be_trigger_ratio": 0.50,
+        "max_trades_day": 1,
+    },
+    "BIT": {
+        "magic": 208003,
+        "or_start_hm": "09:01",
+        "or_end_hm": "09:15",
+        "entry_end_hm": "12:00",
+        "max_var_pct": 0.50,
+        "require_open_within_band": False,
+        "sl_min_points": 250.0,
+        "sl_max_points": 300.0,
+        "min_tp_points": 150.0,
+        "be_trigger_ratio": 0.50,
+        "max_trades_day": 1,
+    },
+}
+AJUSTE_ORB_MANAGERS = {}
+
+
+def obter_preco_ajuste_anterior(symbol):
+    """Obtém o preço de ajuste/fechamento oficial do pregão anterior no MT5 (100% causal)."""
+    try:
+        with MT5_LOCK:
+            info = mt5.symbol_info(symbol)
+            if info is not None:
+                for attr in ("price_settlement", "session_close", "last"):
+                    val = float(getattr(info, attr, 0.0) or 0.0)
+                    if attr != "last" and val > 0:
+                        return val
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 1, 1)
+            if rates is not None and len(rates) > 0:
+                c = float(rates[0]["close"])
+                if c > 0:
+                    return c
+    except Exception:
+        pass
+    return 0.0
+
+
+def avaliar_busca_ajuste(
+    price,
+    or_high,
+    or_low,
+    ajuste_ref,
+    open_price=None,
+    tick_time_msc=None,
+    tick_size=5.0,
+    or_end_hm="09:15",
+    entry_end_hm="12:00",
+    max_var_pct=0.50,
+    require_open_within_band=True,
+    sl_min_points=150.0,
+    sl_max_points=200.0,
+    min_tp_points=100.0,
+    be_trigger_ratio=0.50,
+):
+    """Avalia rompimento da abertura (ORB) em busca do ajuste respeitando a variação ±0,5%."""
+    px = float(price or 0.0)
+    hi = float(or_high or 0.0)
+    lo = float(or_low or 0.0)
+    aj = float(ajuste_ref or 0.0)
+    if px <= 0 or hi <= 0 or lo <= 0 or hi <= lo or aj <= 0:
+        return None
+
+    if tick_time_msc and tick_time_msc > 0:
+        hm = datetime.fromtimestamp(tick_time_msc / 1000).strftime("%H:%M")
+        if hm < str(or_end_hm) or hm >= str(entry_end_hm):
+            return None
+
+    ab = float(open_price or px)
+    gap_open_pct = (ab - aj) / aj * 100.0
+    # Proteção anti-rolagem / troca de série (gap artificial > 5%)
+    if abs(gap_open_pct) > 5.0:
+        return None
+
+    max_v = float(max_var_pct or 0.50)
+    if require_open_within_band and abs(gap_open_pct) > max_v:
+        return None
+
+    banda_up = aj * (1.0 + max_v / 100.0)
+    banda_dn = aj * (1.0 - max_v / 100.0)
+
+    signal = None
+    if px > hi:
+        signal = "BUY"
+    elif px < lo:
+        signal = "SELL"
+    else:
+        return None
+
+    # Respeito estrito à banda de variação ±0,5%: não compra acima de +0,5% nem vende abaixo de -0,5%
+    if signal == "BUY" and px >= banda_up:
+        return None
+    if signal == "SELL" and px <= banda_dn:
+        return None
+
+    ts = max(0.01, float(tick_size or 5.0))
+    dist_ajuste = (aj - px) if signal == "BUY" else (px - aj)
+    tp_pts = round(dist_ajuste / ts) * ts
+    if tp_pts < float(min_tp_points):
+        return None
+
+    or_range = hi - lo
+    raw_sl = or_range + ts
+    sl_pts = min(max(raw_sl, float(sl_min_points)), float(sl_max_points))
+    sl_pts = round(sl_pts / ts) * ts
+    var_pct = (px - aj) / aj * 100.0
+    be_trigger_pts = round((tp_pts * float(be_trigger_ratio)) / ts) * ts
+
+    return {
+        "signal": signal,
+        "entry_price": px,
+        "sl_points": float(sl_pts),
+        "tp_points": float(tp_pts),
+        "ajuste_ref": round(aj, 2),
+        "or_high": round(hi, 2),
+        "or_low": round(lo, 2),
+        "banda_05_up": round(banda_up, 2),
+        "banda_05_dn": round(banda_dn, 2),
+        "var_pct": round(var_pct, 3),
+        "be_trigger_pts": float(be_trigger_pts),
+        "reason": (
+            f"BUSCA_AJUSTE_{signal} | OR[{lo:.1f}..{hi:.1f}] -> Aj={aj:.1f} "
+            f"(var={var_pct:+.2f}% / ±{max_v:.2f}%) | SL={sl_pts:.1f}p TP={tp_pts:.1f}p"
+        ),
+    }
+
+
+class MT5AdjustmentBreakoutManager:
+    """Executor isolado da Estratégia E7 (Abertura ORB -> Busca ao Ajuste ±0,5%), com magic próprio."""
+
+    def __init__(self, symbol, contracts=1.0, magic_number=None, ajuste_override=None):
+        ak = resolve_asset_key(symbol)
+        cfg = AJUSTE_ORB_CONFIG_BY_ASSET.get(ak, AJUSTE_ORB_CONFIG_BY_ASSET["WIN"])
+        self.symbol = symbol
+        self.asset_key = ak
+        self.cfg = dict(cfg)
+        self.contracts = float(contracts)
+        self.magic_number = int(magic_number or cfg.get("magic") or AJUSTE_ORB_MAGIC_BY_ASSET.get(ak, 208001))
+        self.order_mgr = MT5OrderManager(symbol=symbol, contracts=self.contracts, magic_number=self.magic_number)
+        self.order_mgr.sl_points = float(cfg["sl_max_points"])
+        self.order_mgr.tp_points = float(cfg["min_tp_points"])
+
+        self._session_day = None
+        self.ajuste_ref = float(ajuste_override or 0.0)
+        self._ajuste_override = float(ajuste_override) if ajuste_override else None
+        self.open_price = None
+        self.or_high = None
+        self.or_low = None
+        self.trades_today = 0
+        self.active_trade = None  # {"ticket", "signal", "entry", "be_trigger_pts", "be_moved"}
+
+    def _reset_if_new_day(self, tick_time_msc):
+        day_str = (
+            datetime.fromtimestamp(tick_time_msc / 1000).strftime("%Y%m%d")
+            if (tick_time_msc and tick_time_msc > 0)
+            else datetime.now().strftime("%Y%m%d")
+        )
+        if self._session_day != day_str:
+            self._session_day = day_str
+            self.open_price = None
+            self.or_high = None
+            self.or_low = None
+            self.trades_today = 0
+            self.active_trade = None
+            self.ajuste_ref = (
+                self._ajuste_override
+                if self._ajuste_override
+                else obter_preco_ajuste_anterior(self.symbol)
+            )
+
+    def update_params(self, params):
+        if not isinstance(params, dict):
+            return
+        if params.get("contracts") is not None and float(params["contracts"]) > 0:
+            self.contracts = float(params["contracts"])
+            self.order_mgr.contracts = self.contracts
+        if params.get("stopLossPoints") is not None and float(params["stopLossPoints"]) > 0:
+            sl_v = float(params["stopLossPoints"])
+            self.cfg["sl_max_points"] = sl_v
+            self.cfg["sl_min_points"] = min(float(self.cfg["sl_min_points"]), sl_v)
+            self.order_mgr.sl_points = sl_v
+        if params.get("takeProfitPoints") is not None and float(params["takeProfitPoints"]) > 0:
+            self.cfg["min_tp_points"] = float(params["takeProfitPoints"])
+        if params.get("maxVarPct") is not None and float(params["maxVarPct"]) > 0:
+            self.cfg["max_var_pct"] = float(params["maxVarPct"])
+
+    def _gerenciar_breakeven(self, price, tick_size):
+        tr = self.active_trade
+        if not tr or tr.get("be_moved"):
+            return
+        gain = (price - tr["entry"]) if tr["signal"] == "BUY" else (tr["entry"] - price)
+        if gain >= float(tr["be_trigger_pts"]):
+            be_sl = (tr["entry"] + tick_size) if tr["signal"] == "BUY" else (tr["entry"] - tick_size)
+            ok = self.order_mgr.modify_position_stops(tr["ticket"], new_sl=be_sl, magic=self.magic_number)
+            if ok:
+                tr["be_moved"] = True
+                print(f"🛡️ [BUSCA AJUSTE #{self.magic_number} [{self.symbol}]] Breakeven ativado em {be_sl} (ticket #{tr['ticket']})", flush=True)
+
+    def on_tick(self, last_price, tick_time_msc=None, can_execute=False):
+        """Processa negócio real (last_price > 0): marca OR na abertura, dispara rompimento ao ajuste e move BE."""
+        px = float(last_price or 0.0)
+        if px <= 0:
+            return None, False, 0
+
+        self._reset_if_new_day(tick_time_msc)
+        if self.ajuste_ref <= 0:
+            self.ajuste_ref = obter_preco_ajuste_anterior(self.symbol)
+
+        spec = get_asset_spec(self.symbol)
+        ts = float(spec.get("tick_size", 5.0))
+        hm = (
+            datetime.fromtimestamp(tick_time_msc / 1000).strftime("%H:%M")
+            if (tick_time_msc and tick_time_msc > 0)
+            else datetime.now().strftime("%H:%M")
+        )
+
+        # 1. Gestão de breakeven em trade ativo deste magic
+        if self.active_trade and can_execute:
+            self._gerenciar_breakeven(px, ts)
+
+        # 2. Marcação da máxima e mínima nos primeiros movimentos reais (pós-leilão)
+        or_start = str(self.cfg.get("or_start_hm", "09:01"))
+        or_end = str(self.cfg.get("or_end_hm", "09:15"))
+        if or_start <= hm < or_end:
+            if self.open_price is None:
+                self.open_price = px
+            self.or_high = px if self.or_high is None else max(self.or_high, px)
+            self.or_low = px if self.or_low is None else min(self.or_low, px)
+            return None, False, 0
+
+        # 3. Avaliação de rompimento rumo ao ajuste respeitando ±0,5%
+        if not STRATEGY_ENABLED.get(self.magic_number, False):
+            return None, False, 0
+        if self.trades_today >= int(self.cfg.get("max_trades_day", 1)):
+            return None, False, 0
+        if self.or_high is None or self.or_low is None or self.ajuste_ref <= 0:
+            return None, False, 0
+
+        sig = avaliar_busca_ajuste(
+            price=px,
+            or_high=self.or_high,
+            or_low=self.or_low,
+            ajuste_ref=self.ajuste_ref,
+            open_price=self.open_price,
+            tick_time_msc=tick_time_msc,
+            tick_size=ts,
+            or_end_hm=or_end,
+            entry_end_hm=str(self.cfg.get("entry_end_hm", "12:00")),
+            max_var_pct=float(self.cfg.get("max_var_pct", 0.50)),
+            require_open_within_band=bool(self.cfg.get("require_open_within_band", True)),
+            sl_min_points=float(self.cfg.get("sl_min_points", 150.0)),
+            sl_max_points=float(self.cfg.get("sl_max_points", 200.0)),
+            min_tp_points=float(self.cfg.get("min_tp_points", 100.0)),
+            be_trigger_ratio=float(self.cfg.get("be_trigger_ratio", 0.50)),
+        )
+        if not sig:
+            return None, False, 0
+
+        if not can_execute:
+            return sig, False, 0
+
+        # Isolamento estrito: não abre se já houver posição aberta deste magic
+        positions = mt5.positions_get(symbol=self.symbol)
+        own_pos = [p for p in (positions or []) if int(getattr(p, "magic", 0)) == self.magic_number]
+        if own_pos:
+            return sig, False, 0
+
+        ok, ticket = self.order_mgr.execute_market_order(
+            sig["signal"],
+            comment=f"AJUSTE_ORB_{self.asset_key}",
+            volume=self.contracts,
+            sl_points=sig["sl_points"],
+            tp_points=sig["tp_points"],
+            magic=self.magic_number,
+            preco_box=px,
+            acao="BUSCA_AJUSTE",
+            tick_time_msc=tick_time_msc,
+        )
+        if ok:
+            self.trades_today += 1
+            self.active_trade = {
+                "ticket": ticket,
+                "signal": sig["signal"],
+                "entry": px,
+                "be_trigger_pts": sig["be_trigger_pts"],
+                "be_moved": False,
+            }
+        return sig, ok, ticket
+
+
+def get_or_create_ajuste_orb_manager(sym):
+    if sym in AJUSTE_ORB_MANAGERS:
+        return AJUSTE_ORB_MANAGERS[sym]
+    amgr = MT5AdjustmentBreakoutManager(sym)
+    AJUSTE_ORB_MANAGERS[sym] = amgr
+    return amgr
+
 def get_asset_spec(sym):
     sym_u = str(sym).upper()
     if sym_u.startswith("BIT") or sym_u.startswith("BTC"):
@@ -4445,66 +4780,46 @@ def get_session_type() -> str:
 
 
 def fetch_mt5_deals(limit=1000, days=30):
+    now = datetime.now()
+    if days <= 1:
+        past = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    else:
+        past = now - timedelta(days=days)
 
     with MT5_LOCK:
+        deals = mt5.history_deals_get(past, now + timedelta(days=1))
 
-        past = datetime.now() - timedelta(days=days)
+    if not deals:
+        return []
 
-        deals = mt5.history_deals_get(past, datetime.now() + timedelta(days=1))
+    closed_deals = []
+    sess_type = get_session_type()
+    is_rep = bool(REPLAY_MODE or sess_type == "REPLAY")
 
-        if not deals:
+    for d in deals:
+        if d.entry == mt5.DEAL_ENTRY_OUT or d.profit != 0.0:
+            closed_deals.append({
+                'ticket': int(d.ticket),
+                'order': int(d.order),
+                'position_id': int(getattr(d, 'position_id', 0) or 0),
+                'session_type': sess_type,
+                'is_replay': is_rep,
+                'time': int(d.time) * 1000,
+                'timeStr': datetime.fromtimestamp(d.time).strftime('%d/%m %H:%M:%S'),
+                'symbol': str(d.symbol),
+                'type': 'BUY' if d.type == mt5.DEAL_TYPE_BUY else 'SELL',
+                'volume': float(d.volume),
+                'price': float(d.price),
+                'profit': float(d.profit),
+                'commission': float(d.commission),
+                'swap': float(d.swap),
+                'comment': str(d.comment or ''),
+                'magic': int(d.magic)
+            })
 
-            return []
-
-        closed_deals = []
-        sess_type = get_session_type()
-        is_rep = bool(REPLAY_MODE or sess_type == "REPLAY")
-
-        for d in deals:
-
-            if d.entry == mt5.DEAL_ENTRY_OUT or d.profit != 0.0:
-
-                closed_deals.append({
-
-                    'ticket': int(d.ticket),
-
-                    'order': int(d.order),
-
-                    'position_id': int(getattr(d, 'position_id', 0) or 0),
-
-                    'session_type': sess_type,
-
-                    'is_replay': is_rep,
-
-                    'time': int(d.time) * 1000,
-
-                    'timeStr': datetime.fromtimestamp(d.time).strftime('%d/%m %H:%M:%S'),
-
-                    'symbol': str(d.symbol),
-
-                    'type': 'BUY' if d.type == mt5.DEAL_TYPE_BUY else 'SELL',
-
-                    'volume': float(d.volume),
-
-                    'price': float(d.price),
-
-                    'profit': float(d.profit),
-
-                    'commission': float(d.commission),
-
-                    'swap': float(d.swap),
-
-                    'comment': str(d.comment or ''),
-
-                    'magic': int(d.magic)
-
-                })
-
-        if limit and len(closed_deals) > limit:
-
-            return closed_deals[-limit:]
-
-        return closed_deals
+    if limit and len(closed_deals) > limit:
+        return closed_deals[-limit:]
+    return closed_deals
 
 
 
@@ -5553,6 +5868,26 @@ async def ws_handler(websocket):
                 })
                 continue
 
+            if action == "UPDATE_STRATEGY_PARAMS":
+                if REQUIRE_AUTH and not state.get("authenticated"):
+                    continue
+                try:
+                    p_magic = int(data.get("magic"))
+                    p_params = data.get("params") or {}
+                except (TypeError, ValueError):
+                    continue
+                for _sym, _amgr in AJUSTE_ORB_MANAGERS.items():
+                    if _amgr.magic_number == p_magic:
+                        _amgr.update_params(p_params)
+                for _ak, _acfg in AJUSTE_ORB_CONFIG_BY_ASSET.items():
+                    if _acfg.get("magic") == p_magic:
+                        if p_params.get("stopLossPoints"):
+                            _acfg["sl_max_points"] = float(p_params["stopLossPoints"])
+                        if p_params.get("takeProfitPoints"):
+                            _acfg["min_tp_points"] = float(p_params["takeProfitPoints"])
+                print(f"⚙️ [ESTRATÉGIA #{p_magic}] Parâmetros atualizados pela interface: {p_params}", flush=True)
+                continue
+
 
 
             if action in TRADE_ACTIONS:
@@ -6442,6 +6777,7 @@ async def mt5_stream_loop():
                     eng.init_engine(p0, LAST_TICK_TIMES[s] + MT5_BRT_OFFSET_MSC)
                     print(f" 📡 Times & Trades ao vivo em '{s}' ativo a partir de {p0:.1f} pts...", flush=True)
 
+    _last_hc_check = 0.0
     while True:
         try:
             for s in STREAM_SYMBOLS:
@@ -6466,9 +6802,9 @@ async def mt5_stream_loop():
 
                 ultimo_msc = LAST_TICK_TIMES.get(s, 0)
                 ref_msc = int(getattr(ref, 'time_msc', 0) or (int(ref.time) * 1000))
-                # ⏩ Anti-Lag Catch-up: se o cursor ficou mais de 2.5s para trás do MT5 real,
-                # salta para os últimos 500ms para eliminar acúmulo de atraso e REGISTRA o gap
-                houve_gap, novo_cursor_msc, lag_ms = avaliar_salto_cursor(ultimo_msc, ref_msc)
+                # ⏩ Anti-Lag Catch-up: tolera até 15s sem descartar ticks (evita perder topos/fundos
+                # rápidos de abertura como rompimentos de 200+ pts), só saltando em desconexões longas
+                houve_gap, novo_cursor_msc, lag_ms = avaliar_salto_cursor(ultimo_msc, ref_msc, limiar_gap_ms=15000)
                 if houve_gap:
                     print(f"⚠️ [STREAM {s}] gap detectado ({lag_ms} ms): saltando cursor {ultimo_msc} -> {novo_cursor_msc}", flush=True)
                     if AUDITORIA_ENABLED:
@@ -6541,6 +6877,40 @@ async def mt5_stream_loop():
 
                         # O motor Renko de CADA ativo processa o tick concorrentemente
                         new_box, signal, reason = eng.process_tick(price, volume, aggressor, ts_msc)
+
+                        # ESTRATÉGIA COMPLEMENTAR E7: ABERTURA (ORB) -> BUSCA AO AJUSTE ±0,5% (WIN #208001, WDO #208002, BIT #208003)
+                        try:
+                            last_real_px = float(_field(tick, "last", 0.0) or 0.0)
+                            if last_real_px > 0 and resolve_asset_key(s) in AJUSTE_ORB_CONFIG_BY_ASSET:
+                                adj_mgr = get_or_create_ajuste_orb_manager(s)
+                                can_exec_adj = (
+                                    (not ordens_bloqueadas())
+                                    and (BRIDGE_ARMED or any(client_state(c).get("armed", False) for c in CONNECTED_CLIENTS))
+                                )
+                                adj_sig, adj_ok, adj_tk = adj_mgr.on_tick(
+                                    last_real_px, tick_time_msc=ts_msc, can_execute=can_exec_adj
+                                )
+                                if adj_sig:
+                                    print(f" 🎯 [BUSCA AJUSTE #{adj_mgr.magic_number} [{s}]] {adj_sig['reason']} | enviada={adj_ok} ticket={adj_tk}", flush=True)
+                                    await broadcast_to_web({
+                                        "type": "SIGNAL_GENERATED",
+                                        "symbol": s,
+                                        "data": {
+                                            "signal": adj_sig["signal"],
+                                            "reason": adj_sig["reason"],
+                                            "strategy": "BUSCA_AJUSTE",
+                                            "magic": adj_mgr.magic_number,
+                                            "price": adj_sig["entry_price"],
+                                            "tpPoints": adj_sig["tp_points"],
+                                            "slPoints": adj_sig["sl_points"],
+                                            "ajusteRef": adj_sig["ajuste_ref"],
+                                            "orHigh": adj_sig["or_high"],
+                                            "orLow": adj_sig["or_low"],
+                                            "timestamp": ts_msc,
+                                        }
+                                    })
+                        except Exception as _adj_exc:
+                            print(f"[AVISO] Falha na estratégia Busca ao Ajuste para {s}: {_adj_exc}", flush=True)
 
                         # Vincula metadados do sinal (score, box, motivo) ao coletor no tick exato do disparo
                         sinal_info = None
@@ -6672,8 +7042,11 @@ async def mt5_stream_loop():
                                 "data": batch_ticks
                             })
 
-            # 🛡️ Monitoramento contínuo de Hard Cap para Magics de cauda assimétrica (ex: 26092301)
-            check_magic_hard_caps()
+            # 🛡️ Monitoramento de Hard Cap com throttle (a cada 0.5s em vez de 100x/s, poupando MT5_LOCK)
+            now_hc = time.monotonic()
+            if now_hc - _last_hc_check >= 0.5:
+                _last_hc_check = now_hc
+                check_magic_hard_caps()
 
             await asyncio.sleep(0.01)
         except Exception as exc:
@@ -6681,40 +7054,33 @@ async def mt5_stream_loop():
             await asyncio.sleep(0.05)
 
 async def mt5_equity_broadcaster_loop():
+    def _poll_account_and_health():
+        with MT5_LOCK:
+            t_info = mt5.terminal_info()
+            term_connected = bool(t_info.connected) if t_info else False
+            if not term_connected:
+                print("⚠️ [MT5 KEEP-ALIVE] Alerta: Terminal MT5 reporta estar SEM SINAL com a corretora XP! Verificando sessão...", flush=True)
+                if not t_info:
+                    mt5.initialize(path=MT5_PATH)
+            return mt5.account_info()
 
     while True:
-
-        await asyncio.sleep(3.0)
-
+        await asyncio.sleep(4.0)
         if not CONNECTED_CLIENTS:
-
             continue
-
         try:
-
-            with MT5_LOCK:
-
-                t_info = mt5.terminal_info()
-                term_connected = bool(t_info.connected) if t_info else False
-                if not term_connected:
-                    print(f"⚠️ [MT5 KEEP-ALIVE] Alerta: Terminal MT5 reporta estar SEM SINAL com a corretora XP! Verificando sessão...", flush=True)
-                    if not t_info:
-                        mt5.initialize(path=MT5_PATH)
-
-                acc = mt5.account_info()
-
+            acc = await asyncio.to_thread(_poll_account_and_health)
             if not acc:
-
                 continue
 
-            # Verificação de redundância de Hard Cap
-            check_magic_hard_caps()
+            # Verificação de redundância de Hard Cap em background
+            await asyncio.to_thread(check_magic_hard_caps)
 
             positions = await asyncio.to_thread(fetch_mt5_positions)
-
             day_stats_pack = await asyncio.to_thread(fetch_mt5_day_stats, SYMBOL)
-
-            deals = await asyncio.to_thread(fetch_mt5_deals)
+            # Apenas deals do pregão de HOJE (days=1 -> ~80ms vs ~2300ms de 30 dias):
+            # o frontend já faz merge incremental por ticket preservando o histórico de 30 dias do boot.
+            deals = await asyncio.to_thread(fetch_mt5_deals, 300, 1)
 
             await broadcast_to_web({
 
@@ -6800,9 +7166,9 @@ async def extrato_mt5_loop():
     from datetime import date as _date
     while True:
         await asyncio.sleep(300)
-        capturar_extrato_mt5("periodico")
+        await asyncio.to_thread(capturar_extrato_mt5, "periodico")
         if _LAST_CONTRACTS_SYNC_DATE != _date.today():
-            mudancas = sincronizar_contratos_vigentes_mt5("virada_dia")
+            mudancas = await asyncio.to_thread(sincronizar_contratos_vigentes_mt5, "virada_dia")
             if mudancas:
                 await broadcast_to_web({
                     "type": "ACTIVE_CONTRACTS_SYNC",
