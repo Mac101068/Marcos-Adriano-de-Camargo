@@ -992,8 +992,11 @@ export default function App() {
             }
           }
           syncDirectionalSnapshots();
-        } else if (s.magic === 207001 || s.magic === 207002 || s.magic === 207003) {
-          // Estratégia nativa na ponte Python (Absorção VWAP 15R): sincroniza liga/desliga via WebSocket
+        } else if (
+          s.magic === 207001 || s.magic === 207002 || s.magic === 207003 ||
+          s.magic === 208001 || s.magic === 208002 || s.magic === 208003
+        ) {
+          // Estratégias nativas na ponte Python (E6 Absorção VWAP e E7 Busca ao Ajuste ±0,5%): sincroniza liga/desliga via WebSocket
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
             try {
               wsRef.current.send(JSON.stringify({
@@ -1075,6 +1078,23 @@ export default function App() {
     // Propaga imediatamente os parâmetros do Robô Mãe para config, storage do ativo, Boleta e ponte MT5 (SYNC_EA_CONFIG)
     if (motherPatch) {
       handleBoletaConfigPatchRef.current?.(motherPatch);
+    }
+
+    // Propaga também para estratégias nativas da ponte (E6 207xxx / E7 208xxx)
+    if (
+      updatedDirMagic &&
+      updatedDirParams &&
+      (updatedDirMagic === 208001 || updatedDirMagic === 208002 || updatedDirMagic === 208003) &&
+      wsRef.current &&
+      wsRef.current.readyState === WebSocket.OPEN
+    ) {
+      try {
+        wsRef.current.send(JSON.stringify({
+          action: 'UPDATE_STRATEGY_PARAMS',
+          magic: updatedDirMagic,
+          params: updatedDirParams,
+        }));
+      } catch { /* ignora erro de socket */ }
     }
 
     // Propaga também para robôs direcionais (100001/100002/201xxx..206xxx)
